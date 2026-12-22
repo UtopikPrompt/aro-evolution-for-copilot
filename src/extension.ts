@@ -1,14 +1,29 @@
 import * as vscode from "vscode";
 import { discoverWorkspace } from "./discovery";
+import { ARO_EVOLUTION_OPEN_COMMAND } from "./hubLauncher";
 import { rollbackMutation, selectVerifiedMutationForRollback } from "./snapshot";
 import { DurableState } from "./state";
-import { AroEvolutionPanel } from "./webview";
+import { AroEvolutionPanel, AroEvolutionSidebarProvider } from "./webview";
 
 export function activate(context: vscode.ExtensionContext): void {
   const state = new DurableState(context.workspaceState);
+  const statusBarItem = vscode.window.createStatusBarItem(
+    vscode.StatusBarAlignment.Right,
+    100,
+  );
+  statusBarItem.text = "Aro Evolution";
+  statusBarItem.tooltip = "Open Aro Evolution";
+  statusBarItem.command = ARO_EVOLUTION_OPEN_COMMAND;
+  statusBarItem.show();
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("aroEvolution.open", async () => {
+    statusBarItem,
+    vscode.window.registerWebviewViewProvider(
+      "aroEvolutionSidebar",
+      new AroEvolutionSidebarProvider(context.extensionUri, state),
+      { webviewOptions: { retainContextWhenHidden: true } },
+    ),
+    vscode.commands.registerCommand(ARO_EVOLUTION_OPEN_COMMAND, async () => {
       await AroEvolutionPanel.open(context.extensionUri, state);
     }),
     vscode.commands.registerCommand("aroEvolution.discover", async () => {

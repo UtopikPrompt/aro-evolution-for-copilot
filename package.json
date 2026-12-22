@@ -13,6 +13,7 @@
   ],
   "activationEvents": [
     "onStartupFinished",
+    "onView:aroEvolutionSidebar",
     "onCommand:aroEvolution.open",
     "onCommand:aroEvolution.discover",
     "onCommand:aroEvolution.proposeChange",
@@ -21,6 +22,24 @@
   ],
   "main": "./dist/extension.js",
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "aroEvolution",
+          "title": "Aro Evolution",
+          "icon": "resources/aro-evolution.svg"
+        }
+      ]
+    },
+    "views": {
+      "aroEvolution": [
+        {
+          "id": "aroEvolutionSidebar",
+          "name": "Aro Evolution",
+          "type": "webview"
+        }
+      ]
+    },
     "commands": [
       {
         "command": "aroEvolution.open",

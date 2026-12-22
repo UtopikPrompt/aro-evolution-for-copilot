@@ -13,12 +13,7 @@
       "type": "extensionHost",
       "request": "launch",
       "preLaunchTask": "npm: build",
-      "args": [
-        "--disable-extensions",
-        "--extensions-dir=${workspaceFolder}/.vscode-test/clean-extensions",
-        "--user-data-dir=${workspaceFolder}/.vscode-test/clean-user-data",
-        "--extensionDevelopmentPath=${workspaceFolder}"
-      ],
+      "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
       "outFiles": ["${workspaceFolder}/dist/**/*.js"]
     }
   ]

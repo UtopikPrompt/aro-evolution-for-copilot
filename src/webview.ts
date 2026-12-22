@@ -1,191 +1,18 @@
+import * as crypto from "crypto";
 import * as path from "path";
 import * as vscode from "vscode";
 import { discoverWorkspace } from "./discovery";
+import { handleHubLauncherMessage } from "./hubLauncher";
+import { NORMATIVE_VIEW_SCRIPT, NORMATIVE_VIEW_STYLES, renderNormativeMainViewHtml, renderNormativeMainViewPanel, renderNormativeSidebarHtml } from "./normativeMainView";
 import { routePrompt } from "./router";
 import { applyApprovedProposal, assertProposalFresh, createApprovalDigest, createProposal, sha256, StaleProposalError, validateWorkspaceTarget } from "./snapshot";
 import { DurableState } from "./state";
-import { ChangeProposal } from "./types";
 import { WEBVIEW_VISIBLE_CONTRACT } from "./webviewContract";
+import { BROWSER_PROPOSAL_VALIDATOR } from "./webviewProposal";
 
-export class AroEvolutionPanel {
-  public static current: AroEvolutionPanel | undefined;
-  private readonly panel: vscode.WebviewPanel;
-  private discovery = undefined as Awaited<ReturnType<typeof discoverWorkspace>> | undefined;
-
-  private constructor(
-    panel: vscode.WebviewPanel,
-    private readonly state: DurableState,
-  ) {
-    this.panel = panel;
-    this.panel.webview.html = this.render();
-    this.panel.webview.onDidReceiveMessage((message) => this.handleMessage(message));
-    this.panel.onDidDispose(() => { AroEvolutionPanel.current = undefined; });
-  }
-
-  static async open(extensionUri: vscode.Uri, state: DurableState): Promise<AroEvolutionPanel> {
-    if (AroEvolutionPanel.current) {
-      AroEvolutionPanel.current.panel.reveal(vscode.ViewColumn.One);
-      await AroEvolutionPanel.current.refresh();
-      return AroEvolutionPanel.current;
-    }
-    const panel = vscode.window.createWebviewPanel(
-      "aroEvolutionHub",
-      "Aro Evolution",
-      vscode.ViewColumn.One,
-      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
-    );
-    AroEvolutionPanel.current = new AroEvolutionPanel(panel, state);
-    await AroEvolutionPanel.current.refresh();
-    return AroEvolutionPanel.current;
-  }
-
-  async refresh(): Promise<void> {
-    this.discovery = await discoverWorkspace(
-      (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
-    );
-    await this.state.saveDiscovery(this.discovery);
-    this.postStatus();
-  }
-
-  private postStatus(): void {
-    const mutations = this.state.getMutations();
-    this.panel.webview.postMessage({
-      type: "status",
-      discovery: this.discovery,
-      mutations,
-      proposals: this.state.getProposals(),
-    });
-  }
-
-  private async handleMessage(message: { type?: string; prompt?: string; target?: string; content?: string; proposalId?: string }): Promise<void> {
-    switch (message.type) {
-      case "refresh":
-        await this.refresh();
-        break;
-      case "prompt": {
-        this.discovery = await discoverWorkspace(
-          (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
-        );
-        await this.state.saveDiscovery(this.discovery);
-        const route = routePrompt(message.prompt ?? "", this.discovery);
-        this.panel.webview.postMessage({ type: "route", route });
-        break;
-      }
-      case "preview": {
-        await this.previewChange(message.target ?? "", message.content ?? "");
-        break;
-      }
-      case "apply": {
-        await this.applyChange(message.proposalId ?? "");
-        break;
-      }
-      case "reject": {
-        const proposals = this.state.getProposals();
-        const proposal = proposals.find((item) => item.id === message.proposalId);
-        if (proposal) {
-          proposal.state = "rejected";
-          await this.state.saveProposal(proposal);
-          this.postStatus();
-        }
-        break;
-      }
-    }
-  }
-
-  private async previewChange(target: string, content: string): Promise<void> {
-    const roots = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
-    if (!roots.length) {
-      this.panel.webview.postMessage({ type: "error", text: "Open at least one workspace folder before proposing a change." });
-      return;
-    }
-    const error = await validateWorkspaceTarget(target, roots);
-    if (error) {
-      this.panel.webview.postMessage({ type: "error", text: error });
-      return;
-    }
-    const absolutePath = path.normalize(path.isAbsolute(target) ? path.resolve(target) : path.resolve(roots[0], target));
-    const relativePath = path.relative(roots[0], absolutePath).replace(/\\/g, "/");
-    const id = `${Date.now()}-${sha256(absolutePath + "\0" + content).slice(0, 12)}`;
-    try {
-      const proposal = await createProposal(id, absolutePath, relativePath, content);
-      await this.state.saveProposal(proposal);
-      this.panel.webview.postMessage({ type: "proposal", proposal });
-      this.postStatus();
-    } catch (error) {
-      this.panel.webview.postMessage({
-        type: "error",
-        text: error instanceof Error ? error.message : "Unable to create the proposal.",
-      });
-    }
-  }
-
-  private async applyChange(proposalId: string): Promise<void> {
-    const proposal = this.state.getProposals().find((item) => item.id === proposalId);
-    if (!proposal) {
-      this.panel.webview.postMessage({ type: "error", text: "Proposal no longer exists." });
-      return;
-    }
-    try {
-      await assertProposalFresh(proposal);
-    } catch (error) {
-      await this.state.saveProposal(Object.freeze({ ...proposal, state: "rejected" as const }));
-      this.postStatus();
-      this.panel.webview.postMessage({
-        type: "error",
-        text: error instanceof StaleProposalError
-          ? error.message
-          : "Unable to verify the proposal against the current workspace state.",
-      });
-      return;
-    }
-    const exactPreview = proposal.preview || "(empty content)";
-    const answer = await vscode.window.showInformationMessage(
-      `Approve exact file change?\n${proposal.relativePath}\nSHA-256: ${proposal.contentSha256}\n\nPreview:\n${exactPreview.slice(0, 4000)}${exactPreview.length > 4000 ? "\n[Preview truncated in approval dialog]" : ""}`,
-      { modal: true },
-      "Approve",
-      "Reject",
-    );
-    if (answer !== "Approve") {
-      await this.state.saveProposal(Object.freeze({ ...proposal, state: "rejected" as const }));
-      this.postStatus();
-      return;
-    }
-    const approved = Object.freeze({
-      ...proposal,
-      state: "approved" as const,
-      approvedAt: new Date().toISOString(),
-    });
-    const scopedApproval = Object.freeze({
-      ...approved,
-      approvalDigest: createApprovalDigest(approved),
-    });
-    await this.state.saveProposal(scopedApproval);
-    try {
-      await assertProposalFresh(scopedApproval);
-      const mutation = await applyApprovedProposal(scopedApproval);
-      await this.state.saveMutation(mutation);
-      await this.state.saveProposal(Object.freeze({ ...scopedApproval, state: "applied" as const }));
-      this.panel.webview.postMessage({
-        type: "applied",
-        mutation,
-        text: mutation.verified
-          ? `Verified write: ${proposal.relativePath}`
-          : `Write failed verification: ${proposal.relativePath}`,
-      });
-      this.postStatus();
-    } catch (error) {
-      await this.state.saveProposal(Object.freeze({ ...scopedApproval, state: "rejected" as const }));
-      this.panel.webview.postMessage({
-        type: "error",
-        text: error instanceof Error ? error.message : "The approved write could not be completed.",
-      });
-      this.postStatus();
-    }
-  }
-
-  private render(): string {
-    const nonce = `${Date.now()}${Math.random()}`;
-    return `<!DOCTYPE html>
+export function renderAroEvolutionHtml(): string {
+  const nonce = crypto.randomBytes(16).toString("hex");
+  return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -216,20 +43,21 @@ export class AroEvolutionPanel {
     footer { position:sticky; bottom:0; display:flex; align-items:center; gap:10px; padding:10px 16px; background:#0b1424; border-top:1px solid #263958; font-size:12px; }
     @media(max-width:760px){ main { grid-template-columns:1fr; } }
     @media(prefers-reduced-motion:reduce){ .orb { box-shadow:0 0 12px #65e9ff55; } }
+    ${NORMATIVE_VIEW_STYLES}
   </style>
 </head>
 <body>
-<div class="shell">
-  <header><h1>${WEBVIEW_VISIBLE_CONTRACT.title}</h1><span id="live" class="live" role="status" aria-live="polite">● ${WEBVIEW_VISIBLE_CONTRACT.liveLabel}</span></header>
-  <main>
-    <section class="hub" aria-label="${WEBVIEW_VISIBLE_CONTRACT.hubLabel}">
+<div class="shell" data-qa="normative-main-view">
+  <header data-qa="top-bar"><h1>${WEBVIEW_VISIBLE_CONTRACT.title}</h1><span data-qa="status"><span data-qa="workspace-scope">Workspace: pending</span> · <span data-qa="request-identity">Request: none</span> · <span data-qa="capability-status">Bounded local capability</span> · <span data-qa="route-status">Unrouted</span> · <span data-qa="approval-status">No approval</span> · <span data-qa="verification-status">No verification</span></span><span id="live" class="live" role="status" aria-live="polite">● ${WEBVIEW_VISIBLE_CONTRACT.liveLabel}</span></header>
+  <main data-qa="operations-graph">
+    <section class="hub" data-qa="graph" aria-label="${WEBVIEW_VISIBLE_CONTRACT.hubLabel}">
       <div class="orb" aria-hidden="true"></div>
       <label for="prompt">Prompt or command</label>
-      <input id="prompt" type="text" autocomplete="off" placeholder="Discover workspace or explain a task">
+      <input id="prompt" data-qa="persistent-command-entry" type="text" autocomplete="off" placeholder="Discover workspace or explain a task">
       <button id="route" class="primary">Route</button>
       <div class="cards" id="routes" aria-live="polite"></div>
     </section>
-    <section class="workflow" aria-label="${WEBVIEW_VISIBLE_CONTRACT.workflowLabel}">
+    <section class="workflow" data-qa="workflow" aria-label="${WEBVIEW_VISIBLE_CONTRACT.workflowLabel}">
       <h2>Workflow</h2>
       <label for="target">Workspace-relative or absolute target</label>
       <input id="target" type="text" placeholder="src/example.ts">
@@ -241,14 +69,17 @@ export class AroEvolutionPanel {
       <button id="apply" class="primary" disabled>${WEBVIEW_VISIBLE_CONTRACT.approveLabel}</button>
       <button id="reject" class="danger" disabled>${WEBVIEW_VISIBLE_CONTRACT.rejectLabel}</button>
       <div class="cards" id="statusCards"></div>
+      ${renderNormativeMainViewPanel()}
     </section>
   </main>
-  <footer role="region" aria-label="Workflow status"><strong>${WEBVIEW_VISIBLE_CONTRACT.textFallbackLabel}</strong><span id="fallback">Ready</span></footer>
+  <footer data-qa="fallback" role="region" aria-label="Workflow status"><strong>${WEBVIEW_VISIBLE_CONTRACT.textFallbackLabel}</strong><span id="fallback">Ready</span></footer>
 </div>
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
 let activeProposal = null;
 const prompt = document.getElementById('prompt');
+${BROWSER_PROPOSAL_VALIDATOR}
+${NORMATIVE_VIEW_SCRIPT}
 document.getElementById('route').addEventListener('click', () => vscode.postMessage({type:'prompt',prompt:prompt.value}));
 prompt.addEventListener('keydown', e => { if(e.key === 'Enter') document.getElementById('route').click(); });
 document.getElementById('previewBtn').addEventListener('click', () => vscode.postMessage({type:'preview',target:document.getElementById('target').value,content:document.getElementById('content').value}));
@@ -258,28 +89,237 @@ function card(text, type=''){ const div=document.createElement('div'); div.class
 window.addEventListener('message', event => {
  const message=event.data;
  if(message.type==='route'){
-  const box=document.getElementById('routes'); box.replaceChildren(card(message.route.summary,message.route.intent==='change'?'success':''),card(message.route.explanation));
-  document.getElementById('fallback').textContent=message.route.summary+': '+message.route.explanation;
+  const route=message.route;
+  const valid=route && ['discovery','explanation','change','status'].includes(route.intent)
+   && typeof route.summary==='string' && typeof route.explanation==='string';
+  const box=document.getElementById('routes');
+  box.replaceChildren(card(valid ? route.summary : 'Route unavailable',valid ? (route.intent==='change'?'success':'') : 'error'),card(valid ? route.explanation : 'Malformed route evidence was withheld.'));
+  document.getElementById('fallback').textContent=valid ? route.summary+': '+route.explanation : 'Route evidence failed closed.';
+  document.querySelector('[data-qa="route-status"]').textContent=valid ? route.intent : 'UNKNOWN';
+  document.querySelector('[data-qa="request-identity"]').textContent=valid ? 'Request: routed' : 'Request: unknown';
  }
  if(message.type==='proposal'){
-  activeProposal=message.proposal;
-  document.getElementById('proposal').textContent='Proposed: '+message.proposal.relativePath+' | SHA-256 '+message.proposal.contentSha256;
-  document.getElementById('preview').textContent=message.proposal.preview;
-  document.getElementById('apply').disabled=false; document.getElementById('reject').disabled=false;
+  const proposal=message.proposal;
+  const valid=isEligibleBrowserProposal(proposal);
+  activeProposal=valid ? proposal : null;
+  document.getElementById('proposal').textContent=valid ? 'Proposed: '+proposal.relativePath+' | SHA-256 '+proposal.contentSha256 : 'Malformed proposal withheld.';
+  document.getElementById('preview').textContent=valid ? proposal.preview : '';
+  document.getElementById('apply').disabled=!valid; document.getElementById('reject').disabled=!valid;
+  document.querySelector('[data-qa="approval-status"]').textContent='External approval required';
+  document.querySelector('[data-qa="verification-status"]').textContent=valid ? 'Freshness checked by apply authority' : 'Failed closed';
  }
  if(message.type==='status'){
   const box=document.getElementById('statusCards'); box.replaceChildren();
   box.appendChild(card('Workspace folders: '+((message.discovery?.workspaceFolders||[]).join(', ')||'none')));
   box.appendChild(card('Declared capabilities: '+(message.discovery?.capabilities?.length||0)));
   box.appendChild(card('Verified mutations: '+(message.mutations||[]).filter(m=>m.verified).length));
+  document.querySelector('[data-qa="workspace-scope"]').textContent='Workspace: '+((message.discovery?.workspaceFolders||[]).length||0)+' folder(s)';
+  document.querySelector('[data-qa="capability-status"]').textContent='Capabilities: '+((message.discovery?.capabilities||[]).length||0);
   document.getElementById('fallback').textContent='Discovery '+(message.discovery?.scannedFiles||0)+' files; mutations '+(message.mutations||[]).length;
  }
- if(message.type==='applied'){ activeProposal=null; document.getElementById('apply').disabled=true; document.getElementById('reject').disabled=true; document.getElementById('fallback').textContent=message.text; }
- if(message.type==='error'){ document.getElementById('fallback').textContent='Error: '+message.text; document.getElementById('statusCards').replaceChildren(card(message.text,'error')); }
+ if(message.type==='applied'){ activeProposal=null; document.getElementById('apply').disabled=true; document.getElementById('reject').disabled=true; document.getElementById('fallback').textContent=message.text; document.querySelector('[data-qa="approval-status"]').textContent='Externally approved'; document.querySelector('[data-qa="verification-status"]').textContent=message.mutation?.verified ? 'Verified' : 'Verification failed'; }
+ if(message.type==='error'){ activeProposal=null; document.getElementById('apply').disabled=true; document.getElementById('reject').disabled=true; document.querySelector('[data-qa="approval-status"]').textContent='Closed'; document.querySelector('[data-qa="verification-status"]').textContent='Failed closed'; document.getElementById('fallback').textContent='Error: '+message.text; document.getElementById('statusCards').replaceChildren(card(message.text,'error')); }
 });
 vscode.postMessage({type:'refresh'});
 </script>
 </body>
 </html>`;
+}
+
+class AroEvolutionWebviewController {
+  private discovery: Awaited<ReturnType<typeof discoverWorkspace>> | undefined;
+
+  constructor(
+    private readonly state: DurableState,
+    private readonly postMessage: (message: unknown) => unknown,
+  ) {}
+
+  async refresh(): Promise<void> {
+    this.discovery = await discoverWorkspace(
+      (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath),
+    );
+    await this.state.saveDiscovery(this.discovery);
+    this.postStatus();
+  }
+
+  private postStatus(): void {
+    this.postMessage({
+      type: "status",
+      discovery: this.discovery,
+      mutations: this.state.getMutations(),
+      proposals: this.state.getProposals(),
+    });
+  }
+
+  async handleMessage(message: { type?: string; prompt?: string; target?: string; content?: string; proposalId?: string }): Promise<void> {
+    switch (message.type) {
+      case "refresh":
+        await this.refresh();
+        break;
+      case "prompt": {
+        this.discovery = await discoverWorkspace((vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath));
+        await this.state.saveDiscovery(this.discovery);
+        this.postMessage({ type: "route", route: routePrompt(message.prompt ?? "", this.discovery) });
+        break;
+      }
+      case "preview":
+        await this.previewChange(message.target ?? "", message.content ?? "");
+        break;
+      case "apply":
+        await this.applyChange(message.proposalId ?? "");
+        break;
+      case "reject": {
+        const proposal = this.state.getProposals().find((item) => item.id === message.proposalId);
+        if (proposal) {
+          proposal.state = "rejected";
+          await this.state.saveProposal(proposal);
+          this.postMessage({ type: "rejected", text: `Proposal rejected: ${proposal.relativePath}` });
+          this.postStatus();
+        }
+        break;
+      }
+    }
+  }
+
+  private async previewChange(target: string, content: string): Promise<void> {
+    const roots = (vscode.workspace.workspaceFolders ?? []).map((folder) => folder.uri.fsPath);
+    if (!roots.length) {
+      this.postMessage({ type: "error", text: "Open at least one workspace folder before proposing a change." });
+      return;
+    }
+    const error = await validateWorkspaceTarget(target, roots);
+    if (error) {
+      this.postMessage({ type: "error", text: error });
+      return;
+    }
+    const absolutePath = path.normalize(path.isAbsolute(target) ? path.resolve(target) : path.resolve(roots[0], target));
+    const relativePath = path.relative(roots[0], absolutePath).replace(/\\/g, "/");
+    const id = `${Date.now()}-${sha256(absolutePath + "\0" + content).slice(0, 12)}`;
+    try {
+      const proposal = await createProposal(id, absolutePath, relativePath, content);
+      await this.state.saveProposal(proposal);
+      this.postMessage({ type: "proposal", proposal });
+      this.postStatus();
+    } catch (error) {
+      this.postMessage({ type: "error", text: error instanceof Error ? error.message : "Unable to create the proposal." });
+    }
+  }
+
+  private async applyChange(proposalId: string): Promise<void> {
+    const proposal = this.state.getProposals().find((item) => item.id === proposalId);
+    if (!proposal) {
+      this.postMessage({ type: "error", text: "Proposal no longer exists." });
+      return;
+    }
+    if (proposal.state !== "proposed"
+      || !proposal.absolutePath
+      || !proposal.relativePath
+      || !/^[a-f0-9]{64}$/.test(proposal.contentSha256)
+      || !/^[a-f0-9]{64}$/.test(proposal.preChangeSha256)
+      || typeof proposal.preChangeExisted !== "boolean") {
+      this.postMessage({ type: "error", text: "Proposal is malformed or no longer eligible for external approval." });
+      return;
+    }
+    try {
+      await assertProposalFresh(proposal);
+    } catch (error) {
+      await this.state.saveProposal(Object.freeze({ ...proposal, state: "rejected" as const }));
+      this.postStatus();
+      this.postMessage({
+        type: "error",
+        text: error instanceof StaleProposalError ? error.message : "Unable to verify the proposal against the current workspace state.",
+      });
+      return;
+    }
+    const exactPreview = proposal.preview || "(empty content)";
+    const answer = await vscode.window.showInformationMessage(
+      `Approve exact file change?\n${proposal.relativePath}\nSHA-256: ${proposal.contentSha256}\n\nPreview:\n${exactPreview.slice(0, 4000)}${exactPreview.length > 4000 ? "\n[Preview truncated in approval dialog]" : ""}`,
+      { modal: true },
+      "Approve",
+      "Reject",
+    );
+    if (answer !== "Approve") {
+      await this.state.saveProposal(Object.freeze({ ...proposal, state: "rejected" as const }));
+      this.postMessage({ type: "rejected", text: `External approval rejected: ${proposal.relativePath}` });
+      this.postStatus();
+      return;
+    }
+    const approved = Object.freeze({ ...proposal, state: "approved" as const, approvedAt: new Date().toISOString() });
+    const scopedApproval = Object.freeze({ ...approved, approvalDigest: createApprovalDigest(approved) });
+    await this.state.saveProposal(scopedApproval);
+    try {
+      await assertProposalFresh(scopedApproval);
+      const mutation = await applyApprovedProposal(scopedApproval);
+      await this.state.saveMutation(mutation);
+      await this.state.saveProposal(Object.freeze({ ...scopedApproval, state: "applied" as const }));
+      this.postMessage({
+        type: "applied",
+        mutation,
+        text: mutation.verified ? `Verified write: ${proposal.relativePath}` : `Write failed verification: ${proposal.relativePath}`,
+      });
+      this.postStatus();
+    } catch (error) {
+      await this.state.saveProposal(Object.freeze({ ...scopedApproval, state: "rejected" as const }));
+      this.postMessage({ type: "error", text: error instanceof Error ? error.message : "The approved write could not be completed." });
+      this.postStatus();
+    }
+  }
+}
+
+export class AroEvolutionPanel {
+  public static current: AroEvolutionPanel | undefined;
+  private readonly controller: AroEvolutionWebviewController;
+
+  private constructor(
+    private readonly panel: vscode.WebviewPanel,
+    state: DurableState,
+  ) {
+    this.controller = new AroEvolutionWebviewController(state, (message) => this.panel.webview.postMessage(message));
+    this.panel.webview.html = renderNormativeMainViewHtml();
+    this.panel.webview.onDidReceiveMessage((message) => this.controller.handleMessage(message));
+    this.panel.onDidDispose(() => { AroEvolutionPanel.current = undefined; });
+  }
+
+  static async open(extensionUri: vscode.Uri, state: DurableState): Promise<AroEvolutionPanel> {
+    if (AroEvolutionPanel.current) {
+      AroEvolutionPanel.current.panel.reveal(vscode.ViewColumn.One);
+      await AroEvolutionPanel.current.controller.refresh();
+      return AroEvolutionPanel.current;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      "aroEvolutionHub",
+      "Aro Evolution",
+      vscode.ViewColumn.One,
+      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
+    );
+    AroEvolutionPanel.current = new AroEvolutionPanel(panel, state);
+    await AroEvolutionPanel.current.controller.refresh();
+    return AroEvolutionPanel.current;
+  }
+}
+
+export class AroEvolutionSidebarProvider implements vscode.WebviewViewProvider {
+  private controller: AroEvolutionWebviewController | undefined;
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly state: DurableState,
+  ) {}
+
+  async resolveWebviewView(webviewView: vscode.WebviewView): Promise<void> {
+    webviewView.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [this.extensionUri],
+    };
+    webviewView.webview.html = renderNormativeSidebarHtml();
+    this.controller = new AroEvolutionWebviewController(
+      this.state,
+      (message) => webviewView.webview.postMessage(message),
+    );
+    webviewView.webview.onDidReceiveMessage(async (message) => {
+      if (await handleHubLauncherMessage(message, (command) => vscode.commands.executeCommand(command))) return;
+      await this.controller?.handleMessage(message);
+    });
+    await this.controller.refresh();
   }
 }
