@@ -35,8 +35,7 @@
       "aroEvolution": [
         {
           "id": "aroEvolutionSidebar",
-          "name": "Aro Evolution",
-          "type": "webview"
+          "name": "Aro Evolution"
         }
       ]
     },

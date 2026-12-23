@@ -3,8 +3,8 @@
 **Standalone adaptive Copilot harness**
 
 **Document type:** Review-ready brainstorm and decision record
-**Status:** Product direction proposed; no implementation or activation authority
-**Scope:** A standalone, clean-slate adaptive Copilot harness
+**Status:** Central Hub MVP intent approved; no implementation or activation authority
+**Scope:** A standalone Aro Evolution Central Hub with native Copilot execution
 
 ## Objective: product promise
 
@@ -66,6 +66,92 @@ inactive, advisory-only, presentation-only, or deferred capability.
 This distinction is mandatory in chat, plans, canvas views, proposals, and
 route records. A proposed design must not be presented as a verified platform
 capability, and an unknown must not be promoted by a successful UI display.
+
+## Approved Central Hub MVP intent
+
+This section records the approved architecture intent for the Central Hub MVP.
+Where an execution statement elsewhere in this brainstorm conflicts with the
+boundary below, this section governs the first implementation; the remaining
+material is broader product brainstorming, not a claim that the execution path
+has been implemented or runtime-verified.
+
+### Responsibility boundary
+
+- **Central Hub is a control plane, not a tool executor.**
+- **Native Copilot Chat / the Copilot runtime is the execution plane.**
+- Central Hub owns mission authoring, structured context, constraints, a target
+  mode or participant when the installed runtime supports selection, handoff
+  state, checkpoints, and user-confirmed completion.
+- Copilot interprets and executes the handed-off mission using its normal
+  models, tools, approvals, and runtime behavior.
+- Central Hub must not claim or simulate hidden execution, reasoning, tool
+  calls, progress, callbacks, or completion. It may report only state supported
+  by its own handoff process and explicit user confirmation.
+
+```text
+Central Hub control plane
+  author mission/context/constraints
+              |
+              v
+      documented handoff + seed
+              |
+              v
+Copilot Chat/runtime execution plane
+  interpret -> use normal tools -> ask/obtain normal approvals
+              |
+              v
+   Central Hub: user confirms completion
+```
+
+### Mission state model
+
+```text
+Draft -> Ready -> Handed off -> Awaiting confirmation -> Completed
+```
+
+`Completed` is entered only through user confirmation. A successful chat-open
+action is handoff evidence, not execution or completion evidence. Checkpoints
+belong to Central Hub's record of the mission and must not be described as
+Copilot-internal state.
+
+### Preferred first implementation
+
+The preferred MVP path is a documented handoff that opens and seeds an ordinary
+Copilot Chat with the prepared mission. If the installed runtime supports a
+safe, public selection mechanism, the handoff may request a target mode or
+participant; otherwise it must leave that choice to the ordinary Copilot
+experience.
+
+A disposable-runtime/API spike must establish the exact command, arguments,
+seed behavior, participant or mode selection behavior, and observable result
+before any of these details are treated as implementation facts. Add an Aro
+participant later only if it provides useful control beyond the ordinary
+chat handoff. A participant is not required for the MVP.
+
+### `vscode.lm` is not the MVP execution model
+
+A direct `vscode.lm` path would require Aro to build and operate its own model
+request/tool loop, including tool dispatch and iteration policy. That is an
+Aro-owned execution loop, not the desired Central Hub control-plane handoff.
+If `vscode.lm` is used later, Aro explicitly owns, presents, and validates that
+loop and its limitations rather than describing it as native Copilot execution.
+
+### Known limits
+
+The MVP must not assume:
+
+- attachment to or control of an arbitrary existing Copilot session;
+- access to a private transcript or conversation history;
+- access to hidden Copilot internal state, reasoning, or model routing;
+- visibility into or guarantees about tool calls;
+- guaranteed callbacks, completion events, or acknowledgement beyond the
+  behavior established by a public contract and runtime spike.
+
+> **Runtime validation still required:** The exact VS Code handoff command and
+> its arguments, ordinary-chat seeding behavior, target mode/participant
+> selection, observable errors, and callback/completion semantics are not
+> verified by this document. Validate each against the supported installed VS
+> Code engine and public API before implementation claims are made.
 
 ## Non-goals
 

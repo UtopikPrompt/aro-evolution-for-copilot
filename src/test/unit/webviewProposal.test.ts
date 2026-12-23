@@ -48,24 +48,18 @@ describe("Browser proposal eligibility", () => {
     for (const proposal of malformed) assert.strictEqual(isEligibleBrowserProposal(proposal), false, JSON.stringify(proposal));
   });
 
-  it("embeds the tested validator and top-level browser anchors in the webview", () => {
+  it("does not embed the obsolete proposal workflow in the Central Hub chat", () => {
     const source = fs.readFileSync(path.resolve(__dirname, "../../../../src/webview.ts"), "utf8");
-    assert.match(source, /\$\{BROWSER_PROPOSAL_VALIDATOR\}/);
-    assert.match(source, /isEligibleBrowserProposal\(proposal\)/);
-    for (const anchor of [
-      'data-qa="normative-main-view"',
-      'data-qa="top-bar"',
-      'data-qa="operations-graph"',
-      'data-qa="graph"',
-      'data-qa="workflow"',
-      'data-qa="persistent-command-entry"',
-      'data-qa="fallback"',
-    ]) assert.ok(source.includes(anchor), anchor);
+    assert.doesNotMatch(source, /\$\{BROWSER_PROPOSAL_VALIDATOR\}/);
+    assert.doesNotMatch(source, /isEligibleBrowserProposal\(proposal\)/);
+    for (const anchor of ['data-qa="central-hub-chat"', 'id="chat-composer"', 'id="conversation"']) {
+      assert.ok(source.includes(anchor), anchor);
+    }
     assert.match(source, /aria-live="polite"/);
-    assert.match(source, /e\.key === 'Enter'/);
+    assert.match(source, /event\.key === 'Enter'/);
     assert.match(source, /focus-visible/);
-    assert.match(source, /prefers-reduced-motion:reduce/);
-    assert.match(source, /Malformed proposal withheld/);
+    assert.match(source, /prefers-reduced-motion: reduce/);
+    assert.doesNotMatch(source, /Malformed proposal withheld/);
     assert.doesNotMatch(BROWSER_PROPOSAL_VALIDATOR, /require\(/);
   });
 });

@@ -5,6 +5,7 @@
       "name": "Run Aro Evolution",
       "type": "extensionHost",
       "request": "launch",
+      "preLaunchTask": "npm: build",
       "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
       "outFiles": ["${workspaceFolder}/dist/**/*.js"]
     },

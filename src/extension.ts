@@ -3,26 +3,26 @@ import { discoverWorkspace } from "./discovery";
 import { ARO_EVOLUTION_OPEN_COMMAND } from "./hubLauncher";
 import { rollbackMutation, selectVerifiedMutationForRollback } from "./snapshot";
 import { DurableState } from "./state";
-import { AroEvolutionPanel, AroEvolutionSidebarProvider } from "./webview";
+import { AroEvolutionPanel } from "./webview";
 
 export function activate(context: vscode.ExtensionContext): void {
   const state = new DurableState(context.workspaceState);
-  const statusBarItem = vscode.window.createStatusBarItem(
-    vscode.StatusBarAlignment.Right,
-    100,
-  );
-  statusBarItem.text = "Aro Evolution";
-  statusBarItem.tooltip = "Open Aro Evolution";
-  statusBarItem.command = ARO_EVOLUTION_OPEN_COMMAND;
-  statusBarItem.show();
+  const activityBarView = vscode.window.createTreeView("aroEvolutionSidebar", {
+    treeDataProvider: {
+      getTreeItem: (element: vscode.TreeItem) => element,
+      getChildren: () => [],
+    },
+  });
+  const openHubFromActivityBar = async (): Promise<void> => {
+    await AroEvolutionPanel.open(context.extensionUri, state);
+    await vscode.commands.executeCommand("workbench.action.closeSidebar");
+  };
 
   context.subscriptions.push(
-    statusBarItem,
-    vscode.window.registerWebviewViewProvider(
-      "aroEvolutionSidebar",
-      new AroEvolutionSidebarProvider(context.extensionUri, state),
-      { webviewOptions: { retainContextWhenHidden: true } },
-    ),
+    activityBarView,
+    activityBarView.onDidChangeVisibility(async ({ visible }) => {
+      if (visible) await openHubFromActivityBar();
+    }),
     vscode.commands.registerCommand(ARO_EVOLUTION_OPEN_COMMAND, async () => {
       await AroEvolutionPanel.open(context.extensionUri, state);
     }),
@@ -76,6 +76,10 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }),
   );
+
+  if (activityBarView.visible) {
+    void openHubFromActivityBar();
+  }
 }
 
 export function deactivate(): void {}
