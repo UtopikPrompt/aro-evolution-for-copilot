@@ -1,6 +1,13 @@
 import * as crypto from "crypto";
 import * as vscode from "vscode";
-import { CommandExecutor, requestCopilotChatHandoff } from "./chatHandoff";
+import {
+  ARO_EXECUTION_MODE_CONFIGURATION_KEY,
+  ARO_EXECUTION_MODE_CONFIGURATION_SECTION,
+  AroExecutionMode,
+  CommandExecutor,
+  getAroExecutionMode,
+  requestCopilotChatHandoff,
+} from "./chatHandoff";
 import { AroRequestBridge } from "./aroMirrorBridge";
 import { AroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
 import {
@@ -394,7 +401,15 @@ export function renderAroEvolutionHtml(): string {
           }
         } else {
           const registered = requests.get(message.requestId);
-          if (registered) registered.status.textContent = 'Handoff opened in Copilot Chat.';
+          if (registered) {
+            registered.status.textContent = 'Handoff opened in Copilot Chat.';
+          } else {
+            const pending = conversation.querySelector('[data-pending="true"]');
+            if (pending) {
+              pending.textContent = 'Copilot Chat handoff command completed. Verify the Aro agent and completion in Copilot Chat.';
+              delete pending.dataset.pending;
+            }
+          }
         }
         resizeInput();
         input.focus();
@@ -483,6 +498,11 @@ export class AroEvolutionPanel {
         bridge: this.bridge,
         diagnostics: this.diagnostics,
         modelSelection: modelDependencies,
+        getExecutionMode: () =>
+          getAroExecutionMode((key) =>
+            vscode.workspace.getConfiguration(ARO_EXECUTION_MODE_CONFIGURATION_SECTION)
+              .get<unknown>(key),
+          ),
       });
     });
     this.panel.webview.html = renderAroEvolutionHtml();
@@ -540,6 +560,7 @@ export interface AroEvolutionHubMessageDependencies {
   bridge: AroRequestBridge;
   diagnostics?: AroDiagnostics;
   modelSelection?: AroChatModelHubDependencies;
+  getExecutionMode: () => AroExecutionMode;
 }
 
 export async function handleAroEvolutionHubMessage(
@@ -569,6 +590,62 @@ export async function handleAroEvolutionHubMessage(
     return;
   }
   if (!isHandoffMissionMessage(message)) return;
+  const executionMode = dependencies.getExecutionMode();
+  if (executionMode === "native") {
+    const result = await requestCopilotChatHandoff(
+      message.mission,
+      dependencies.executeCommand,
+      "",
+      dependencies.diagnostics,
+      "native",
+    );
+    if (result.ok) {
+      try {
+        await dependencies.postMessage({
+          type: "handoffResult",
+          ...result,
+          requestId: `native-${crypto.randomUUID()}`,
+          generation: 0,
+        });
+      } catch {
+        // Native handoff status is non-fatal when the Hub is unavailable.
+      }
+      return;
+    }
+
+    const registered = dependencies.bridge.register();
+    try {
+      await dependencies.postMessage({
+        type: "handoffRegistered",
+        requestId: registered.requestId,
+        generation: registered.generation,
+      });
+    } catch {
+      // The legacy fallback remains usable when mirroring is unavailable.
+    }
+    const fallback = await requestCopilotChatHandoff(
+      message.mission,
+      dependencies.executeCommand,
+      registered.transportMetadata,
+      dependencies.diagnostics,
+      "participantLm",
+    );
+    if (!fallback.ok) {
+      dependencies.bridge.fail(registered.requestId, fallback.error);
+      await dependencies.showErrorMessage(fallback.error);
+    }
+    try {
+      await dependencies.postMessage({
+        type: "handoffResult",
+        ...fallback,
+        requestId: registered.requestId,
+        generation: registered.generation,
+      });
+    } catch {
+      // Mirroring is non-fatal; the legacy participant owns the model stream.
+    }
+    return;
+  }
   const registered = dependencies.bridge.register();
   try {
     await dependencies.postMessage({

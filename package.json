@@ -50,9 +50,24 @@
         "isSticky": false
       }
     ],
+    "chatAgents": [
+      {
+        "path": "./agents/aro.agent.md"
+      }
+    ],
     "configuration": {
       "title": "Aro Evolution",
       "properties": {
+        "aroEvolution.executionMode": {
+          "type": "string",
+          "enum": [
+            "native",
+            "participantLm"
+          ],
+          "default": "native",
+          "scope": "window",
+          "description": "Native uses the Copilot Agent Host custom agent. participantLm uses the legacy @aro language-model participant."
+        },
         "aroEvolution.modelId": {
           "type": "string",
           "default": "",
