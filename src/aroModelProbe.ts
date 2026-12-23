@@ -1,0 +1,255 @@
+import type * as vscode from "vscode";
+import { AroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
+import { ARO_MODEL_VENDOR } from "./aroModelSelection";
+
+export const ARO_MODEL_PROBE_COMMAND = "aroEvolution.probeSelectedModel";
+export const ARO_MODEL_PROBE_TIMEOUT_MS = 15_000;
+
+export type AroModelProbeStatus =
+  | "first_chunk"
+  | "no_model_configured"
+  | "selection_unavailable"
+  | "selection_failed"
+  | "model_not_available"
+  | "send_request_timeout"
+  | "send_request_failed"
+  | "first_chunk_timeout"
+  | "stream_failed"
+  | "stream_ended";
+
+export interface AroModelProbeResult {
+  readonly status: AroModelProbeStatus;
+  readonly message: string;
+  readonly modelId: string;
+  readonly modelVendor: string;
+  readonly selectCount?: number;
+  readonly sendRequestMs?: number;
+  readonly firstChunkPresenceMs?: number;
+  readonly firstChunkLength?: number;
+  readonly firstChunkType?: string;
+}
+
+interface ProbeCancellationTokenSource {
+  readonly token: vscode.CancellationToken;
+  cancel(): void;
+  dispose(): void;
+}
+
+export interface AroModelProbeDependencies {
+  readonly getConfiguredModelId: () => unknown;
+  readonly selectChatModels?: (
+    selector?: vscode.LanguageModelChatSelector,
+  ) => Thenable<vscode.LanguageModelChat[]>;
+  readonly userMessage: typeof vscode.LanguageModelChatMessage.User;
+  readonly createCancellationTokenSource: () => ProbeCancellationTokenSource;
+  readonly diagnostics?: AroDiagnostics;
+}
+
+class ProbeTimeoutError extends Error {}
+
+async function bounded<T>(operation: PromiseLike<T>, timeoutMs: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ProbeTimeoutError()), timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([Promise.resolve(operation), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function closeIterator(
+  iterator: AsyncIterator<string> | undefined,
+): Promise<void> {
+  if (!iterator || typeof iterator.return !== "function") return;
+  try {
+    await bounded(Promise.resolve(iterator.return()), 1_000);
+  } catch {
+    // Cancellation is already requested; an uncooperative provider must not block the command.
+  }
+}
+
+function safeErrorName(error: unknown): string {
+  return error instanceof Error && /^[A-Za-z][A-Za-z0-9]*Error$/.test(error.name)
+    ? error.name
+    : "Error";
+}
+
+function diagnosticResult(
+  result: AroModelProbeResult,
+  errorName?: string,
+): Record<string, string | number | boolean> {
+  const details: Record<string, string | number | boolean> = {
+    status: result.status,
+    modelId: result.modelId,
+    modelVendor: result.modelVendor,
+  };
+  if (typeof result.selectCount === "number") details.selectCount = result.selectCount;
+  if (typeof result.sendRequestMs === "number") details.sendRequestMs = result.sendRequestMs;
+  if (typeof result.firstChunkPresenceMs === "number") {
+    details.firstChunkPresenceMs = result.firstChunkPresenceMs;
+  }
+  if (typeof result.firstChunkLength === "number") {
+    details.firstChunkLength = result.firstChunkLength;
+  }
+  if (typeof result.firstChunkType === "string") {
+    details.firstChunkType = result.firstChunkType;
+  }
+  if (errorName) details.errorName = errorName;
+  return details;
+}
+
+export async function probeAroSelectedModel(
+  dependencies: AroModelProbeDependencies,
+): Promise<AroModelProbeResult> {
+  const timeoutMs = ARO_MODEL_PROBE_TIMEOUT_MS;
+  const configured = dependencies.getConfiguredModelId();
+  const modelId = typeof configured === "string" ? configured.trim() : "";
+  const finish = (result: AroModelProbeResult, errorName?: string): AroModelProbeResult => {
+    logAroDiagnostic(
+      dependencies.diagnostics,
+      "selected_model_probe_result",
+      diagnosticResult(result, errorName),
+    );
+    return result;
+  };
+
+  if (!modelId) {
+    return finish({
+      status: "no_model_configured",
+      message:
+        "Aro has no configured model. Run Aro Evolution: Select Chat Model before probing.",
+      modelId,
+      modelVendor: ARO_MODEL_VENDOR,
+    });
+  }
+  if (typeof dependencies.selectChatModels !== "function") {
+    return finish({
+      status: "selection_unavailable",
+      message:
+        "The Copilot Chat model-selection API is unavailable in this Extension Development Host.",
+      modelId,
+      modelVendor: ARO_MODEL_VENDOR,
+    });
+  }
+
+  let models: vscode.LanguageModelChat[];
+  try {
+    models = await bounded(
+      dependencies.selectChatModels({
+        vendor: ARO_MODEL_VENDOR,
+        id: modelId,
+      }),
+      timeoutMs,
+    );
+  } catch (error) {
+    return finish({
+      status: "selection_failed",
+      message:
+        "Copilot model selection failed. Check Copilot sign-in and extension availability.",
+      modelId,
+      modelVendor: ARO_MODEL_VENDOR,
+    }, safeErrorName(error));
+  }
+
+  const selectCount = models.length;
+  const model = models.find((candidate) => (
+    candidate.vendor === ARO_MODEL_VENDOR && candidate.id === modelId
+  ));
+  if (!model) {
+    return finish({
+      status: "model_not_available",
+      message:
+        `Configured Copilot model "${modelId}" was not returned by the exact selector. ` +
+        "Run Aro Evolution: Select Chat Model.",
+      modelId,
+      modelVendor: ARO_MODEL_VENDOR,
+      selectCount,
+    });
+  }
+
+  const cancellation = dependencies.createCancellationTokenSource();
+  let iterator: AsyncIterator<string> | undefined;
+  try {
+    const sendStartedAt = Date.now();
+    let response: vscode.LanguageModelChatResponse;
+    try {
+      response = await bounded(
+        model.sendRequest(
+          [dependencies.userMessage("Reply with OK.")],
+          undefined,
+          cancellation.token,
+        ),
+        timeoutMs,
+      );
+    } catch (error) {
+      const status = error instanceof ProbeTimeoutError
+        ? "send_request_timeout"
+        : "send_request_failed";
+      return finish({
+        status,
+        message: status === "send_request_timeout"
+          ? `Copilot sendRequest did not resolve within ${timeoutMs} ms.`
+          : "Copilot sendRequest failed before a response stream was available.",
+        modelId,
+        modelVendor: ARO_MODEL_VENDOR,
+        selectCount,
+        sendRequestMs: Date.now() - sendStartedAt,
+      }, safeErrorName(error));
+    }
+    const sendRequestMs = Date.now() - sendStartedAt;
+
+    const firstChunkStartedAt = Date.now();
+    try {
+      iterator = response.text[Symbol.asyncIterator]();
+      const next = await bounded(iterator.next(), timeoutMs);
+      const firstChunkPresenceMs = Date.now() - firstChunkStartedAt;
+      if (next.done) {
+        return finish({
+          status: "stream_ended",
+          message: "Copilot returned a response stream that ended without a first text chunk.",
+          modelId,
+          modelVendor: ARO_MODEL_VENDOR,
+          selectCount,
+          sendRequestMs,
+          firstChunkPresenceMs,
+        });
+      }
+      const firstChunk = next.value;
+      return finish({
+        status: "first_chunk",
+        message:
+          `Copilot model "${modelId}" returned a first text chunk in ` +
+          `${firstChunkPresenceMs} ms after sendRequest resolved.`,
+        modelId,
+        modelVendor: model.vendor,
+        selectCount,
+        sendRequestMs,
+        firstChunkPresenceMs,
+        firstChunkLength: firstChunk.length,
+        firstChunkType: typeof firstChunk,
+      });
+    } catch (error) {
+      const status = error instanceof ProbeTimeoutError
+        ? "first_chunk_timeout"
+        : "stream_failed";
+      return finish({
+        status,
+        message: status === "first_chunk_timeout"
+          ? `Copilot response stream did not return a first text chunk within ${timeoutMs} ms.`
+          : "Copilot response stream failed before a first text chunk was available.",
+        modelId,
+        modelVendor: ARO_MODEL_VENDOR,
+        selectCount,
+        sendRequestMs,
+        firstChunkPresenceMs: Date.now() - firstChunkStartedAt,
+      }, safeErrorName(error));
+    }
+  } finally {
+    cancellation.cancel();
+    await closeIterator(iterator);
+    cancellation.dispose();
+  }
+}

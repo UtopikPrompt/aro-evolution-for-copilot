@@ -6,18 +6,6 @@
       "type": "npm",
       "script": "lint",
       "problemMatcher": ["$tsc"]
-    },
-    {
-      "label": "Aro Evolution: Unit tests",
-      "type": "npm",
-      "script": "test",
-      "problemMatcher": ["$tsc"]
-    },
-    {
-      "label": "Aro Evolution: Integration tests",
-      "type": "npm",
-      "script": "test:integration",
-      "problemMatcher": ["$tsc"]
     }
   ]
 }

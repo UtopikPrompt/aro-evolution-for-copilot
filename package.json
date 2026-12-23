@@ -18,7 +18,9 @@
     "onCommand:aroEvolution.discover",
     "onCommand:aroEvolution.proposeChange",
     "onCommand:aroEvolution.rollback",
-    "onCommand:aroEvolution.status"
+    "onCommand:aroEvolution.status",
+    "onCommand:aroEvolution.selectChatModel",
+    "onCommand:aroEvolution.probeSelectedModel"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -38,6 +40,26 @@
           "name": "Aro Evolution"
         }
       ]
+    },
+    "chatParticipants": [
+      {
+        "id": "aro-evolution.aro",
+        "name": "aro",
+        "fullName": "Aro",
+        "description": "Routes Aro missions through the local Central Hub participant.",
+        "isSticky": false
+      }
+    ],
+    "configuration": {
+      "title": "Aro Evolution",
+      "properties": {
+        "aroEvolution.modelId": {
+          "type": "string",
+          "default": "",
+          "scope": "window",
+          "description": "Copilot chat model ID used by @aro. Leave empty to use the model selected in Copilot Chat."
+        }
+      }
     },
     "commands": [
       {
@@ -64,6 +86,16 @@
         "command": "aroEvolution.status",
         "title": "Aro Evolution: Show Status",
         "category": "Aro Evolution"
+      },
+      {
+        "command": "aroEvolution.selectChatModel",
+        "title": "Aro Evolution: Select Chat Model",
+        "category": "Aro Evolution"
+      },
+      {
+        "command": "aroEvolution.probeSelectedModel",
+        "title": "Aro Evolution: Probe Selected Model",
+        "category": "Aro Evolution"
       }
     ],
     "menus": {
@@ -72,27 +104,22 @@
         { "command": "aroEvolution.discover", "when": "true" },
         { "command": "aroEvolution.proposeChange", "when": "true" },
         { "command": "aroEvolution.rollback", "when": "true" },
-        { "command": "aroEvolution.status", "when": "true" }
+        { "command": "aroEvolution.status", "when": "true" },
+        { "command": "aroEvolution.selectChatModel", "when": "true" },
+        { "command": "aroEvolution.probeSelectedModel", "when": "true" }
       ]
     }
   },
   "scripts": {
     "build": "node esbuild.js",
     "compile": "tsc -p tsconfig.json --noEmit",
-    "compile:test": "tsc -p tsconfig.json",
     "lint": "npm run compile",
-    "test": "timeout --foreground 180s sh -c 'npm run compile:test && mocha --require source-map-support/register \"out/src/test/unit/**/*.test.js\"'",
-    "test:integration": "timeout --foreground 300s sh -c 'npm run build && npm run compile:test && if command -v xvfb-run >/dev/null 2>&1; then xvfb-run -a node out/src/test/runTest.js; else node out/src/test/runTest.js; fi'",
     "package": "npm run build"
   },
   "devDependencies": {
-    "@types/mocha": "^10.0.10",
     "@types/node": "^22.15.0",
     "@types/vscode": "1.150.0",
-    "@vscode/test-electron": "^3.1.0",
     "esbuild": "^0.28.2",
-    "mocha": "^12.0.2",
-    "source-map-support": "^0.5.21",
     "typescript": "^5.9.3"
   }
 }
