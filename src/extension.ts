@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { createAroDiagnostics } from "./aroDiagnostics";
+import { createAroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
 import {
   ARO_MODEL_CONFIGURATION_SECTION,
   ARO_MODEL_ID_CONFIGURATION_KEY,
@@ -44,10 +44,55 @@ export function activate(context: vscode.ExtensionContext): void {
       getChildren: () => [],
     },
   });
+  const openHub = async (
+    source: "startup" | "activity-bar" | "open-command" | "propose-change",
+  ): Promise<boolean> => {
+    try {
+      await AroEvolutionPanel.open(
+        context.extensionUri,
+        state,
+        bridge,
+        diagnostics,
+        source,
+        context.extensionMode === vscode.ExtensionMode.Development
+          ? "Aro Development Host"
+          : "Aro Evolution",
+      );
+      return true;
+    } catch (error) {
+      try {
+        outputChannel.show(true);
+        await vscode.window.showErrorMessage(
+          "Aro Evolution could not open the Central Hub. See the Aro Evolution output for diagnostics.",
+        );
+      } catch (notificationError) {
+        logAroDiagnostic(diagnostics, "hub_open_notification_failed", {
+          source,
+          failureType: error instanceof Error ? "error" : typeof error,
+          notificationFailureType: notificationError instanceof Error
+            ? "error"
+            : typeof notificationError,
+        });
+      }
+      return false;
+    }
+  };
   const openHubFromActivityBar = async (): Promise<void> => {
-    await AroEvolutionPanel.open(context.extensionUri, state, bridge, diagnostics);
+    if (!await openHub("activity-bar")) return;
     await vscode.commands.executeCommand("workbench.action.closeSidebar");
   };
+  const developmentStatusItem = context.extensionMode === vscode.ExtensionMode.Development
+    ? vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 10_000)
+    : undefined;
+  if (developmentStatusItem) {
+    developmentStatusItem.text = "$(beaker) ARO DEV";
+    developmentStatusItem.backgroundColor = new vscode.ThemeColor(
+      "statusBarItem.warningBackground",
+    );
+    developmentStatusItem.tooltip = "Aro Development Host — open Central Hub";
+    developmentStatusItem.command = ARO_EVOLUTION_OPEN_COMMAND;
+    developmentStatusItem.show();
+  }
 
   context.subscriptions.push(
     outputChannel,
@@ -57,8 +102,9 @@ export function activate(context: vscode.ExtensionContext): void {
     activityBarView.onDidChangeVisibility(async ({ visible }) => {
       if (visible) await openHubFromActivityBar();
     }),
+    ...(developmentStatusItem ? [developmentStatusItem] : []),
     vscode.commands.registerCommand(ARO_EVOLUTION_OPEN_COMMAND, async () => {
-      await AroEvolutionPanel.open(context.extensionUri, state, bridge, diagnostics);
+      await openHub("open-command");
     }),
     vscode.commands.registerCommand("aroEvolution.discover", async () => {
       const discovery = await discoverWorkspace(
@@ -73,7 +119,7 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }),
     vscode.commands.registerCommand("aroEvolution.proposeChange", async () => {
-      await AroEvolutionPanel.open(context.extensionUri, state, bridge, diagnostics);
+      await openHub("propose-change");
     }),
     vscode.commands.registerCommand("aroEvolution.rollback", async () => {
       const mutations = state.getMutations();
@@ -152,9 +198,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
   );
 
-  if (activityBarView.visible) {
-    void openHubFromActivityBar();
-  }
+  void openHub("startup");
 }
 
 export function deactivate(): void {}

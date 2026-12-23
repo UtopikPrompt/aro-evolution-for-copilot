@@ -2,7 +2,7 @@ import * as crypto from "crypto";
 import * as vscode from "vscode";
 import { CommandExecutor, requestCopilotChatHandoff } from "./chatHandoff";
 import { AroRequestBridge } from "./aroMirrorBridge";
-import type { AroDiagnostics } from "./aroDiagnostics";
+import { AroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
 import {
   AroChatModelHubDependencies,
   ARO_MODEL_CONFIGURATION_SECTION,
@@ -10,6 +10,7 @@ import {
   getAroChatModelState,
   persistAroChatModelSelection,
 } from "./aroModelSelection";
+import { ARO_MODEL_PROBE_COMMAND } from "./aroModelProbe";
 import { DurableState } from "./state";
 
 export function renderAroEvolutionHtml(): string {
@@ -178,6 +179,25 @@ export function renderAroEvolutionHtml(): string {
     }
     .model-status:empty { display: none; }
     .model-status[data-error="true"] { color: var(--vscode-errorForeground); }
+    .probe-status[data-pass="true"] { color: var(--vscode-testing-iconPassed, var(--vscode-foreground)); }
+    .model-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-width: 0;
+    }
+    .probe-button {
+      min-width: 0;
+      height: 30px;
+      padding: 5px 10px;
+      color: var(--vscode-button-secondaryForeground);
+      background: var(--vscode-button-secondaryBackground);
+      font-size: 12px;
+    }
+    .probe-button:hover:not(:disabled) {
+      background: var(--vscode-button-secondaryHoverBackground);
+    }
     .model-control {
       display: grid;
       gap: 4px;
@@ -204,19 +224,23 @@ export function renderAroEvolutionHtml(): string {
         <div class="composer-toolbar">
           <div class="composer-tools">
             <div class="model-control">
-              <label class="model-picker" for="model-select">
-                <svg class="model-picker-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                  <path d="M8 1.5 14 5v6l-6 3.5L2 11V5l6-3.5Z" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                  <path d="m2.4 5.2 5.6 3 5.6-3M8 8.2v6" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                </svg>
-                <select id="model-select" aria-label="Chat model" aria-describedby="model-status" disabled>
-                  <option>Loading models…</option>
-                </select>
-                <svg class="model-picker-chevron" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-                  <path d="m3 4.5 3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </label>
+              <div class="model-row">
+                <label class="model-picker" for="model-select">
+                  <svg class="model-picker-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                    <path d="M8 1.5 14 5v6l-6 3.5L2 11V5l6-3.5Z" fill="none" stroke="currentColor" stroke-width="1.2"/>
+                    <path d="m2.4 5.2 5.6 3 5.6-3M8 8.2v6" fill="none" stroke="currentColor" stroke-width="1.2"/>
+                  </svg>
+                  <select id="model-select" aria-label="Chat model" aria-describedby="model-status" disabled>
+                    <option>Loading models…</option>
+                  </select>
+                  <svg class="model-picker-chevron" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+                    <path d="m3 4.5 3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </label>
+                <button class="probe-button" id="probe-button" type="button" aria-describedby="probe-status" aria-busy="false">Probe</button>
+              </div>
               <p class="model-status" id="model-status" role="status" aria-live="polite"></p>
+              <p class="model-status probe-status" id="probe-status" role="status" aria-live="polite" aria-atomic="true"></p>
             </div>
           </div>
           <button id="send-button" type="submit" disabled>Send</button>
@@ -231,8 +255,11 @@ export function renderAroEvolutionHtml(): string {
     const conversation = document.getElementById('conversation');
     const modelSelect = document.getElementById('model-select');
     const modelStatus = document.getElementById('model-status');
+    const probeButton = document.getElementById('probe-button');
+    const probeStatus = document.getElementById('probe-status');
     const vscode = acquireVsCodeApi();
     let sending = false;
+    let probing = false;
     const requests = new Map();
     let generation = 0;
 
@@ -327,6 +354,20 @@ export function renderAroEvolutionHtml(): string {
         renderModelState(message.state);
         return;
       }
+      if (message.type === 'modelProbeResult') {
+        probing = false;
+        probeButton.disabled = false;
+        probeButton.setAttribute('aria-busy', 'false');
+        probeButton.textContent = 'Probe';
+        const passed = message.ok === true;
+        const detail = typeof message.message === 'string'
+          ? message.message
+          : 'The probe returned an invalid result.';
+        probeStatus.textContent = (passed ? 'Probe passed. ' : 'Probe failed. ') + detail;
+        probeStatus.dataset.error = passed ? 'false' : 'true';
+        probeStatus.dataset.pass = passed ? 'true' : 'false';
+        return;
+      }
       if (message.type === 'handoffRegistered') {
         if (message.generation < generation) return;
         generation = message.generation;
@@ -406,6 +447,17 @@ export function renderAroEvolutionHtml(): string {
       modelStatus.dataset.error = 'false';
       vscode.postMessage({ type: 'selectChatModel', modelId: modelSelect.value });
     });
+    probeButton.addEventListener('click', () => {
+      if (probing) return;
+      probing = true;
+      probeButton.disabled = true;
+      probeButton.setAttribute('aria-busy', 'true');
+      probeButton.textContent = 'Probing…';
+      probeStatus.textContent = 'Probing selected model…';
+      probeStatus.dataset.error = 'false';
+      probeStatus.dataset.pass = 'false';
+      vscode.postMessage({ type: 'probeSelectedModel' });
+    });
     resizeInput();
     vscode.postMessage({ type: 'requestModelState' });
   </script>
@@ -443,6 +495,7 @@ export class AroEvolutionPanel {
     this.panel.onDidDispose(() => {
       this.mirrorConnection.dispose();
       AroEvolutionPanel.current = undefined;
+      logAroDiagnostic(this.diagnostics, "hub_panel_disposed");
     });
   }
 
@@ -451,19 +504,32 @@ export class AroEvolutionPanel {
     _state: DurableState,
     bridge: AroRequestBridge,
     diagnostics?: AroDiagnostics,
+    source = "unknown",
+    title = "Aro Evolution",
   ): Promise<AroEvolutionPanel> {
-    if (AroEvolutionPanel.current) {
-      AroEvolutionPanel.current.panel.reveal(vscode.ViewColumn.One);
+    logAroDiagnostic(diagnostics, "hub_open_requested", { source });
+    try {
+      if (AroEvolutionPanel.current) {
+        AroEvolutionPanel.current.panel.reveal(vscode.ViewColumn.One);
+        logAroDiagnostic(diagnostics, "hub_panel_revealed", { source });
+        return AroEvolutionPanel.current;
+      }
+      const panel = vscode.window.createWebviewPanel(
+        "aroEvolutionHub",
+        title,
+        vscode.ViewColumn.One,
+        { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
+      );
+      logAroDiagnostic(diagnostics, "hub_panel_created", { source });
+      AroEvolutionPanel.current = new AroEvolutionPanel(panel, bridge, diagnostics);
       return AroEvolutionPanel.current;
+    } catch (error) {
+      logAroDiagnostic(diagnostics, "hub_open_failed", {
+        source,
+        failureType: error instanceof Error ? "error" : typeof error,
+      });
+      throw error;
     }
-    const panel = vscode.window.createWebviewPanel(
-      "aroEvolutionHub",
-      "Aro Evolution",
-      vscode.ViewColumn.One,
-      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
-    );
-    AroEvolutionPanel.current = new AroEvolutionPanel(panel, bridge, diagnostics);
-    return AroEvolutionPanel.current;
   }
 }
 
@@ -496,6 +562,10 @@ export async function handleAroEvolutionHubMessage(
         ),
       );
     }
+    return;
+  }
+  if (isProbeSelectedModelMessage(message)) {
+    await postModelProbeResult(dependencies);
     return;
   }
   if (!isHandoffMissionMessage(message)) return;
@@ -543,6 +613,40 @@ async function postModelState(
   }
 }
 
+async function postModelProbeResult(
+  dependencies: AroEvolutionHubMessageDependencies,
+): Promise<void> {
+  let result: unknown;
+  try {
+    result = await dependencies.executeCommand(ARO_MODEL_PROBE_COMMAND);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    try {
+      await dependencies.postMessage({
+        type: "modelProbeResult",
+        ok: false,
+        message: `The probe command could not run. ${detail}`,
+      });
+    } catch {
+      // A probe result is non-fatal when the Hub has been disposed.
+    }
+    return;
+  }
+
+  const candidate = typeof result === "object" && result !== null
+    ? result as Record<string, unknown>
+    : undefined;
+  const ok = candidate?.status === "first_chunk";
+  const message = typeof candidate?.message === "string" && candidate.message.trim()
+    ? candidate.message
+    : "The probe command returned no usable result.";
+  try {
+    await dependencies.postMessage({ type: "modelProbeResult", ok, message });
+  } catch {
+    // A probe result is non-fatal when the Hub has been disposed.
+  }
+}
+
 function createAroChatModelHubDependencies(): AroChatModelHubDependencies {
   const configuration = () =>
     vscode.workspace.getConfiguration(ARO_MODEL_CONFIGURATION_SECTION);
@@ -584,4 +688,12 @@ function isSelectChatModelMessage(
   const candidate = value as Record<string, unknown>;
   return candidate.type === "selectChatModel"
     && typeof candidate.modelId === "string";
+}
+
+function isProbeSelectedModelMessage(
+  value: unknown,
+): value is { type: "probeSelectedModel" } {
+  return typeof value === "object"
+    && value !== null
+    && (value as Record<string, unknown>).type === "probeSelectedModel";
 }

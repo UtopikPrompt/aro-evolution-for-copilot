@@ -1,4 +1,4 @@
-import type * as vscode from "vscode";
+import * as vscode from "vscode";
 import { AroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
 import {
   AroRequestBridge,
@@ -9,10 +9,11 @@ import { ARO_MODEL_VENDOR } from "./aroModelSelection";
 
 export const ARO_CHAT_PARTICIPANT_ID = "aro-evolution.aro";
 export const ARO_CHAT_PARTICIPANT_NAME = "aro";
-/** Maximum time to wait for the model stream's first text chunk. */
+/** Maximum time to wait for the model stream's first raw part. */
 export const ARO_MODEL_FIRST_TOKEN_TIMEOUT_MS = 15_000;
 export const ARO_MODEL_FIRST_TOKEN_TIMEOUT_MESSAGE =
   "Aro model did not return a response within 15s. Try again or select another model.";
+const ARO_MODEL_PART_DIAGNOSTIC_LIMIT = 20;
 
 export interface RegisteredAroChatParticipant {
   readonly id: string;
@@ -47,11 +48,11 @@ function sanitizedErrorName(error: unknown): string {
 }
 
 type StreamNextResult =
-  | { type: "next"; result: IteratorResult<string> }
+  | { type: "next"; result: IteratorResult<unknown> }
   | { type: "cancelled" }
   | { type: "timeout" };
 
-function closeIteratorSafely(iterator: AsyncIterator<string>): void {
+function closeIteratorSafely(iterator: AsyncIterator<unknown>): void {
   try {
     const result = iterator.return?.();
     Promise.resolve(result).catch(() => undefined);
@@ -61,9 +62,9 @@ function closeIteratorSafely(iterator: AsyncIterator<string>): void {
 }
 
 async function awaitStreamNext(
-  iterator: AsyncIterator<string>,
+  iterator: AsyncIterator<unknown>,
   token: vscode.CancellationToken,
-  waitForFirstToken: boolean,
+  waitForFirstPart: boolean,
 ): Promise<StreamNextResult> {
   if (token.isCancellationRequested) return { type: "cancelled" };
 
@@ -79,7 +80,7 @@ async function awaitStreamNext(
       resolve(result);
     };
 
-    if (waitForFirstToken) {
+    if (waitForFirstPart) {
       timeout = setTimeout(() => {
         finish(token.isCancellationRequested ? { type: "cancelled" } : { type: "timeout" });
       }, ARO_MODEL_FIRST_TOKEN_TIMEOUT_MS);
@@ -119,18 +120,19 @@ async function awaitStreamNext(
 
 function safeModelDiagnosticDetails(
   model: vscode.LanguageModelChat,
+  keyPrefix = "model",
 ): Record<string, string> {
   const details: Record<string, string> = {};
   const candidates: Array<[string, unknown, number]> = [
-    ["modelId", model.id, 256],
-    ["modelVendor", model.vendor, 128],
-    ["modelName", model.name, 256],
-    ["modelFamily", model.family, 256],
-    ["modelVersion", model.version, 256],
+    ["Id", model.id, 256],
+    ["Vendor", model.vendor, 128],
+    ["Name", model.name, 256],
+    ["Family", model.family, 256],
+    ["Version", model.version, 256],
   ];
   for (const [key, value, maximumLength] of candidates) {
     if (typeof value === "string" && value.length > 0 && value.length <= maximumLength) {
-      details[key] = value;
+      details[`${keyPrefix}${key}`] = value;
     }
   }
   return details;
@@ -139,7 +141,11 @@ function safeModelDiagnosticDetails(
 async function resolveAroChatModel(
   requestModel: vscode.LanguageModelChat,
   dependencies: AroParticipantDependencies,
-): Promise<{ model: vscode.LanguageModelChat; source: "override" | "request" }> {
+): Promise<{
+  model: vscode.LanguageModelChat;
+  source: "override" | "request";
+  configuredOverrideMatchedRequestModel: boolean;
+}> {
   const configuredValue = dependencies.getConfiguredModelId?.();
   const configuredModelId = typeof configuredValue === "string"
     ? configuredValue.trim()
@@ -150,7 +156,22 @@ async function resolveAroChatModel(
         "No chat model is selected. Select a language model in Copilot Chat, then try again.",
       );
     }
-    return { model: requestModel, source: "request" };
+    return {
+      model: requestModel,
+      source: "request",
+      configuredOverrideMatchedRequestModel: false,
+    };
+  }
+  if (
+    requestModel
+    && requestModel.vendor === ARO_MODEL_VENDOR
+    && requestModel.id === configuredModelId
+  ) {
+    return {
+      model: requestModel,
+      source: "request",
+      configuredOverrideMatchedRequestModel: true,
+    };
   }
   if (typeof dependencies.selectChatModels !== "function") {
     throw new Error(
@@ -177,7 +198,11 @@ async function resolveAroChatModel(
       `Aro's configured Copilot model "${configuredModelId}" is not available. Run Aro Evolution: Select Chat Model to choose an available model.`,
     );
   }
-  return { model, source: "override" };
+  return {
+    model,
+    source: "override",
+    configuredOverrideMatchedRequestModel: false,
+  };
 }
 
 export function registerAroChatParticipant(
@@ -250,7 +275,8 @@ export function createAroChatRequestHandler(
 
     let sendStartedAt: number | undefined;
     let chunkCount = 0;
-    let iterator: AsyncIterator<string> | undefined;
+    let rawPartCount = 0;
+    let iterator: AsyncIterator<unknown> | undefined;
     try {
       if (token.isCancellationRequested) {
         logAroDiagnostic(dependencies.diagnostics, "model_stream_cancelled", {
@@ -263,9 +289,13 @@ export function createAroChatRequestHandler(
       }
       let selectedModel: vscode.LanguageModelChat;
       let modelSource: "override" | "request";
+      let configuredOverrideMatchedRequestModel: boolean;
       try {
-        ({ model: selectedModel, source: modelSource } =
-          await resolveAroChatModel(request.model, dependencies));
+        ({
+          model: selectedModel,
+          source: modelSource,
+          configuredOverrideMatchedRequestModel,
+        } = await resolveAroChatModel(request.model, dependencies));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         logAroDiagnostic(dependencies.diagnostics, "model_selection_failed");
@@ -288,7 +318,10 @@ export function createAroChatRequestHandler(
         requestId: metadata.requestId,
         status: "started",
         modelSource,
+        configuredOverrideMatchedRequestModel,
         ...safeModelDiagnosticDetails(selectedModel),
+        ...safeModelDiagnosticDetails(request.model, "requestModel"),
+        requestModelSameObjectAsSelectedModel: request.model === selectedModel,
       });
       let modelResponse: vscode.LanguageModelChatResponse;
       try {
@@ -307,15 +340,15 @@ export function createAroChatRequestHandler(
         throw error;
       }
 
-      iterator = modelResponse.text[Symbol.asyncIterator]();
-      let waitingForFirstChunk = true;
+      iterator = modelResponse.stream[Symbol.asyncIterator]();
+      let waitingForFirstPart = true;
       while (true) {
         let next: StreamNextResult;
         try {
           next = await awaitStreamNext(
             iterator,
             token,
-            waitingForFirstChunk,
+            waitingForFirstPart,
           );
         } catch (error) {
           throw error;
@@ -358,19 +391,41 @@ export function createAroChatRequestHandler(
           };
         }
 
-        if (next.result.done) break;
-        waitingForFirstChunk = false;
-        const text = next.result.value;
-        chunkCount += 1;
-        if (chunkCount === 1) {
-          logAroDiagnostic(dependencies.diagnostics, "model_stream_first_chunk", {
+        if (next.result.done) {
+          logAroDiagnostic(dependencies.diagnostics, "model_stream_ended", {
             requestId: metadata.requestId,
             elapsedMs: Date.now() - sendStartedAt,
+            rawPartCount,
+            chunkCount,
+          });
+          break;
+        }
+        waitingForFirstPart = false;
+        rawPartCount += 1;
+        const part = next.result.value;
+        const isTextPart = part instanceof vscode.LanguageModelTextPart;
+        if (rawPartCount <= ARO_MODEL_PART_DIAGNOSTIC_LIMIT) {
+          logAroDiagnostic(dependencies.diagnostics, "model_stream_part", {
+            requestId: metadata.requestId,
+            partClassification: isTextPart ? "text" : "non_text",
+            elapsedMs: Date.now() - sendStartedAt,
+            rawPartCount,
             chunkCount,
           });
         }
-        response.markdown(text);
-        session.chunk(text);
+        if (isTextPart) {
+          const text = part.value;
+          chunkCount += 1;
+          if (chunkCount === 1) {
+            logAroDiagnostic(dependencies.diagnostics, "model_stream_first_chunk", {
+              requestId: metadata.requestId,
+              elapsedMs: Date.now() - sendStartedAt,
+              chunkCount,
+            });
+          }
+          response.markdown(text);
+          session.chunk(text);
+        }
       }
 
       if (token.isCancellationRequested) {

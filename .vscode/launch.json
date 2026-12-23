@@ -2,19 +2,25 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run Aro Evolution",
+      "name": "Aro: Copilot QA Dev Host",
       "type": "extensionHost",
       "request": "launch",
       "preLaunchTask": "npm: build",
       "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
+      "trace": true,
       "outFiles": ["${workspaceFolder}/dist/**/*.js"]
     },
     {
-      "name": "Run Aro Evolution (Clean)",
+      "name": "Aro: Isolated Dev Host (No Third-Party Extensions)",
       "type": "extensionHost",
       "request": "launch",
       "preLaunchTask": "npm: build",
-      "args": ["--extensionDevelopmentPath=${workspaceFolder}"],
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "--user-data-dir=${workspaceFolder}/.vscode/.qa-isolated-user-data",
+        "--extensions-dir=${workspaceFolder}/.vscode/.qa-isolated-extensions",
+        "--disable-extensions"
+      ],
       "outFiles": ["${workspaceFolder}/dist/**/*.js"]
     }
   ]
