@@ -18,8 +18,12 @@ describe("Copilot Chat mission handoff", () => {
 
     assert.deepStrictEqual(calls, [{
       command: COPILOT_CHAT_OPEN_COMMAND,
-      args: [{ mode: "agent", query: mission, isPartialQuery: true }],
+      args: [{ mode: "agent", query: mission }],
     }]);
+    assert.ok(
+      !Object.hasOwn(calls[0].args[0] as object, "isPartialQuery"),
+      "native Chat handoff must submit rather than prefill",
+    );
   });
 
   it("surfaces command failures without manufacturing a response", async () => {

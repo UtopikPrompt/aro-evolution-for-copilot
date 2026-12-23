@@ -20,8 +20,6 @@ export async function handoffMissionToCopilotChat(
   await executeCommand(COPILOT_CHAT_OPEN_COMMAND, {
     mode: "agent",
     query: mission,
-    // Open and prefill Agent Chat without auto-submitting.
-    isPartialQuery: true,
   });
 }
 

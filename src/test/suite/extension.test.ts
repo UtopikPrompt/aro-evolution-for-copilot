@@ -114,7 +114,7 @@ suite("Aro Evolution integration", () => {
   test("runtime probes the native Copilot Chat handoff options", async function () {
     this.timeout(15_000);
     const mission =
-      "ARO_RUNTIME_PROBE_real-copilot-handoff-20261223-005902: open and prefill only; do not execute tools.";
+      "ARO_RUNTIME_PROBE_real-copilot-handoff-20261223-005902: submit this probe in Agent mode; do not execute tools.";
     const commands = await vscode.commands.getCommands(true);
     assert.ok(
       commands.includes("workbench.action.chat.open"),
@@ -124,7 +124,7 @@ suite("Aro Evolution integration", () => {
     try {
       const result = await vscode.commands.executeCommand(
         "workbench.action.chat.open",
-        { mode: "agent", query: mission, isPartialQuery: true },
+        { mode: "agent", query: mission },
       );
       console.log(
         `[copilot-handoff-runtime-probe] command returned ${JSON.stringify(result)}; ` +
@@ -150,8 +150,9 @@ suite("Aro Evolution integration", () => {
     assert.match(built, /handoffMission/);
     assert.match(
       built,
-      /mode: "agent",\s+query: mission,\s+\/\/ Open and prefill Agent Chat without auto-submitting\.\s+isPartialQuery: true/,
+      /mode: "agent",\s+query: mission/,
     );
+    assert.doesNotMatch(built, /isPartialQuery/);
     assert.match(built, /acquireVsCodeApi/);
     assert.match(built, /Handoff opened in Copilot Chat/);
     assert.match(built, /Handoff failed/);

@@ -101,5 +101,7 @@ describe("Central Hub chat view", () => {
     assert.match(extensionSource, /vscode\.window\.showErrorMessage\(result\.error\)/);
     assert.match(handoffSource, /Handoff failed\. Copilot Chat could not be opened\./);
     assert.match(handoffSource, /workbench\.action\.chat\.open/);
+    assert.match(handoffSource, /mode: "agent",\s+query: mission/);
+    assert.doesNotMatch(handoffSource, /isPartialQuery/);
   });
 });
