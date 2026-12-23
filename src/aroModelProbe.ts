@@ -1,4 +1,4 @@
-import type * as vscode from "vscode";
+import * as vscode from "vscode";
 import { AroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
 import { ARO_MODEL_VENDOR } from "./aroModelSelection";
 
@@ -15,6 +15,7 @@ export type AroModelProbeStatus =
   | "send_request_failed"
   | "first_chunk_timeout"
   | "stream_failed"
+  | "stream_non_text_only"
   | "stream_ended";
 
 export interface AroModelProbeResult {
@@ -27,6 +28,7 @@ export interface AroModelProbeResult {
   readonly firstChunkPresenceMs?: number;
   readonly firstChunkLength?: number;
   readonly firstChunkType?: string;
+  readonly rawPartCount?: number;
 }
 
 interface ProbeCancellationTokenSource {
@@ -61,7 +63,7 @@ async function bounded<T>(operation: PromiseLike<T>, timeoutMs: number): Promise
 }
 
 async function closeIterator(
-  iterator: AsyncIterator<string> | undefined,
+  iterator: AsyncIterator<unknown> | undefined,
 ): Promise<void> {
   if (!iterator || typeof iterator.return !== "function") return;
   try {
@@ -97,6 +99,7 @@ function diagnosticResult(
   if (typeof result.firstChunkType === "string") {
     details.firstChunkType = result.firstChunkType;
   }
+  if (typeof result.rawPartCount === "number") details.rawPartCount = result.rawPartCount;
   if (errorName) details.errorName = errorName;
   return details;
 }
@@ -171,7 +174,7 @@ export async function probeAroSelectedModel(
   }
 
   const cancellation = dependencies.createCancellationTokenSource();
-  let iterator: AsyncIterator<string> | undefined;
+  let iterator: AsyncIterator<unknown> | undefined;
   try {
     const sendStartedAt = Date.now();
     let response: vscode.LanguageModelChatResponse;
@@ -202,35 +205,70 @@ export async function probeAroSelectedModel(
     const sendRequestMs = Date.now() - sendStartedAt;
 
     const firstChunkStartedAt = Date.now();
+    const firstTextDeadline = firstChunkStartedAt + timeoutMs;
+    let rawPartCount = 0;
     try {
-      iterator = response.text[Symbol.asyncIterator]();
-      const next = await bounded(iterator.next(), timeoutMs);
-      const firstChunkPresenceMs = Date.now() - firstChunkStartedAt;
-      if (next.done) {
+      iterator = response.stream[Symbol.asyncIterator]();
+      while (true) {
+        if (Date.now() >= firstTextDeadline) throw new ProbeTimeoutError();
+        let timedOut = false;
+        const nextOperation = iterator.next().catch((error) => {
+          if (timedOut) {
+            logAroDiagnostic(
+              dependencies.diagnostics,
+              "selected_model_probe_late_rejection",
+              {
+                phase: "first_text",
+                errorName: safeErrorName(error),
+              },
+            );
+          }
+          throw error;
+        });
+        let next: IteratorResult<unknown>;
+        try {
+          next = await bounded(
+            nextOperation,
+            firstTextDeadline - Date.now(),
+          );
+        } catch (error) {
+          if (error instanceof ProbeTimeoutError) timedOut = true;
+          throw error;
+        }
+        const firstChunkPresenceMs = Date.now() - firstChunkStartedAt;
+        if (next.done) {
+          const status = rawPartCount > 0 ? "stream_non_text_only" : "stream_ended";
+          return finish({
+            status,
+            message: rawPartCount > 0
+              ? "Copilot returned only non-text response parts."
+              : "Copilot returned a response stream that ended without any parts.",
+            modelId,
+            modelVendor: ARO_MODEL_VENDOR,
+            selectCount,
+            sendRequestMs,
+            firstChunkPresenceMs,
+            rawPartCount,
+          });
+        }
+        rawPartCount += 1;
+        const firstPart = next.value;
+        if (!(firstPart instanceof vscode.LanguageModelTextPart)) continue;
         return finish({
-          status: "stream_ended",
-          message: "Copilot returned a response stream that ended without a first text chunk.",
+          status: "first_chunk",
+          message:
+            `Copilot model "${modelId}" returned a first text chunk in ` +
+            `${firstChunkPresenceMs} ms after sendRequest resolved.`,
           modelId,
-          modelVendor: ARO_MODEL_VENDOR,
+          modelVendor: model.vendor,
           selectCount,
           sendRequestMs,
           firstChunkPresenceMs,
+          firstChunkLength: firstPart.value.length,
+          firstChunkType: typeof firstPart.value,
+          rawPartCount,
         });
       }
-      const firstChunk = next.value;
-      return finish({
-        status: "first_chunk",
-        message:
-          `Copilot model "${modelId}" returned a first text chunk in ` +
-          `${firstChunkPresenceMs} ms after sendRequest resolved.`,
-        modelId,
-        modelVendor: model.vendor,
-        selectCount,
-        sendRequestMs,
-        firstChunkPresenceMs,
-        firstChunkLength: firstChunk.length,
-        firstChunkType: typeof firstChunk,
-      });
     } catch (error) {
       const status = error instanceof ProbeTimeoutError
         ? "first_chunk_timeout"
@@ -245,6 +283,7 @@ export async function probeAroSelectedModel(
         selectCount,
         sendRequestMs,
         firstChunkPresenceMs: Date.now() - firstChunkStartedAt,
+        rawPartCount,
       }, safeErrorName(error));
     }
   } finally {

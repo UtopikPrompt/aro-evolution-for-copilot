@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { AroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
 import {
+  AroMirrorSession,
   AroRequestBridge,
   parseAroTransportMetadata,
   stripAroTransportMetadata,
@@ -9,10 +10,16 @@ import { ARO_MODEL_VENDOR } from "./aroModelSelection";
 
 export const ARO_CHAT_PARTICIPANT_ID = "aro-evolution.aro";
 export const ARO_CHAT_PARTICIPANT_NAME = "aro";
-/** Maximum time to wait for the model stream's first raw part. */
+/** Maximum time to wait for the model stream's first text chunk. */
 export const ARO_MODEL_FIRST_TOKEN_TIMEOUT_MS = 15_000;
 export const ARO_MODEL_FIRST_TOKEN_TIMEOUT_MESSAGE =
-  "Aro model did not return a response within 15s. Try again or select another model.";
+  "Aro's model stream stalled before returning text. Try again or select another model.";
+const ARO_MODEL_EMPTY_STREAM_MESSAGE =
+  "Aro's model stream ended without returning any text. Try again or select another model.";
+const ARO_MODEL_NON_TEXT_STREAM_MESSAGE =
+  "Aro's model returned a response with no text. Try again or select another model.";
+const ARO_MODEL_PROVIDER_FAILURE_MESSAGE =
+  "Aro's model response failed. Check that Copilot Chat is signed in and a usable model is selected, then try again.";
 const ARO_MODEL_PART_DIAGNOSTIC_LIMIT = 20;
 
 export interface RegisteredAroChatParticipant {
@@ -64,12 +71,15 @@ function closeIteratorSafely(iterator: AsyncIterator<unknown>): void {
 async function awaitStreamNext(
   iterator: AsyncIterator<unknown>,
   token: vscode.CancellationToken,
-  waitForFirstPart: boolean,
+  timeoutMs: number | undefined,
+  onLateRejection: (error: unknown) => void,
 ): Promise<StreamNextResult> {
   if (token.isCancellationRequested) return { type: "cancelled" };
+  if (timeoutMs !== undefined && timeoutMs <= 0) return { type: "timeout" };
 
   return await new Promise<StreamNextResult>((resolve, reject) => {
     let settled = false;
+    let lateRejectedAsTimeout = false;
     let timeout: NodeJS.Timeout | undefined;
     let cancellation: vscode.Disposable | undefined;
     const finish = (result: StreamNextResult): void => {
@@ -80,10 +90,11 @@ async function awaitStreamNext(
       resolve(result);
     };
 
-    if (waitForFirstPart) {
+    if (timeoutMs !== undefined) {
       timeout = setTimeout(() => {
+        lateRejectedAsTimeout = true;
         finish(token.isCancellationRequested ? { type: "cancelled" } : { type: "timeout" });
-      }, ARO_MODEL_FIRST_TOKEN_TIMEOUT_MS);
+      }, timeoutMs);
       timeout.unref?.();
     }
 
@@ -106,6 +117,8 @@ async function awaitStreamNext(
             if (timeout) clearTimeout(timeout);
             cancellation?.dispose();
             reject(error);
+          } else if (lateRejectedAsTimeout && !token.isCancellationRequested) {
+            onLateRejection(error);
           }
         },
       );
@@ -116,6 +129,20 @@ async function awaitStreamNext(
       reject(error);
     }
   });
+}
+
+function publishModelFailure(
+  response: vscode.ChatResponseStream,
+  session: AroMirrorSession,
+  message: string,
+): { errorDetails: { message: string } } {
+  session.fail(message);
+  try {
+    response.markdown(message);
+  } catch {
+    // The Hub and Chat terminal result remain actionable if rendering fails.
+  }
+  return { errorDetails: { message } };
 }
 
 function safeModelDiagnosticDetails(
@@ -341,14 +368,24 @@ export function createAroChatRequestHandler(
       }
 
       iterator = modelResponse.stream[Symbol.asyncIterator]();
-      let waitingForFirstPart = true;
+      const firstTextDeadline = Date.now() + ARO_MODEL_FIRST_TOKEN_TIMEOUT_MS;
       while (true) {
         let next: StreamNextResult;
         try {
           next = await awaitStreamNext(
             iterator,
             token,
-            waitingForFirstPart,
+            chunkCount === 0
+              ? Math.max(0, firstTextDeadline - Date.now())
+              : undefined,
+            (error) => {
+              logAroDiagnostic(dependencies.diagnostics, "model_stream_late_rejection", {
+                requestId: metadata.requestId,
+                elapsedMs: Date.now() - sendStartedAt!,
+                chunkCount,
+                errorName: sanitizedErrorName(error),
+              });
+            },
           );
         } catch (error) {
           throw error;
@@ -374,58 +411,69 @@ export function createAroChatRequestHandler(
             session.cancel();
             return;
           }
-          logAroDiagnostic(dependencies.diagnostics, "model_stream_timeout", {
+          logAroDiagnostic(dependencies.diagnostics, "model_stream_stalled", {
             requestId: metadata.requestId,
             elapsedMs: Date.now() - sendStartedAt,
-            chunks: 0,
+            chunkCount,
+            rawPartCount,
             ...safeModelDiagnosticDetails(selectedModel),
           });
-          session.fail(ARO_MODEL_FIRST_TOKEN_TIMEOUT_MESSAGE);
-          try {
-            response.markdown(ARO_MODEL_FIRST_TOKEN_TIMEOUT_MESSAGE);
-          } catch {
-            // The terminal Hub and Chat result still expose the actionable failure.
-          }
-          return {
-            errorDetails: { message: ARO_MODEL_FIRST_TOKEN_TIMEOUT_MESSAGE },
-          };
+          return publishModelFailure(
+            response,
+            session,
+            ARO_MODEL_FIRST_TOKEN_TIMEOUT_MESSAGE,
+          );
         }
 
         if (next.result.done) {
-          logAroDiagnostic(dependencies.diagnostics, "model_stream_ended", {
-            requestId: metadata.requestId,
-            elapsedMs: Date.now() - sendStartedAt,
-            rawPartCount,
-            chunkCount,
-          });
+          if (chunkCount === 0) {
+            const nonTextOnly = rawPartCount > 0;
+            logAroDiagnostic(
+              dependencies.diagnostics,
+              nonTextOnly ? "model_stream_non_text_only" : "model_stream_ended_empty",
+              {
+                requestId: metadata.requestId,
+                elapsedMs: Date.now() - sendStartedAt,
+                chunkCount,
+                rawPartCount,
+                ...safeModelDiagnosticDetails(selectedModel),
+              },
+            );
+            return publishModelFailure(
+              response,
+              session,
+              nonTextOnly
+                ? ARO_MODEL_NON_TEXT_STREAM_MESSAGE
+                : ARO_MODEL_EMPTY_STREAM_MESSAGE,
+            );
+          }
           break;
         }
-        waitingForFirstPart = false;
+
         rawPartCount += 1;
         const part = next.result.value;
         const isTextPart = part instanceof vscode.LanguageModelTextPart;
         if (rawPartCount <= ARO_MODEL_PART_DIAGNOSTIC_LIMIT) {
           logAroDiagnostic(dependencies.diagnostics, "model_stream_part", {
             requestId: metadata.requestId,
-            partClassification: isTextPart ? "text" : "non_text",
             elapsedMs: Date.now() - sendStartedAt,
+            partClassification: isTextPart ? "text" : "non_text",
             rawPartCount,
             chunkCount,
           });
         }
-        if (isTextPart) {
-          const text = part.value;
-          chunkCount += 1;
-          if (chunkCount === 1) {
-            logAroDiagnostic(dependencies.diagnostics, "model_stream_first_chunk", {
-              requestId: metadata.requestId,
-              elapsedMs: Date.now() - sendStartedAt,
-              chunkCount,
-            });
-          }
-          response.markdown(text);
-          session.chunk(text);
+        if (!isTextPart) continue;
+        const text = part.value;
+        chunkCount += 1;
+        if (chunkCount === 1) {
+          logAroDiagnostic(dependencies.diagnostics, "model_stream_first_chunk", {
+            requestId: metadata.requestId,
+            elapsedMs: Date.now() - sendStartedAt,
+            chunkCount,
+          });
         }
+        response.markdown(text);
+        session.chunk(text);
       }
 
       if (token.isCancellationRequested) {
@@ -440,6 +488,7 @@ export function createAroChatRequestHandler(
           requestId: metadata.requestId,
           elapsedMs: Date.now() - sendStartedAt,
           chunkCount,
+          rawPartCount,
         });
         session.complete();
       }
@@ -453,19 +502,22 @@ export function createAroChatRequestHandler(
           elapsedMs: Date.now() - sendStartedAt,
           chunkCount,
           ...(streamTerminalEvent === "model_stream_failed"
-            ? { errorName: sanitizedErrorName(error) }
+            ? {
+                errorName: sanitizedErrorName(error),
+                failurePhase: "provider_stream",
+                rawPartCount,
+              }
             : {}),
         });
       }
-      const detail = error instanceof Error ? error.message : String(error);
       if (token.isCancellationRequested) {
         session.cancel();
       } else {
-        const message =
-          `Aro's model response failed. ${detail} Check that Copilot Chat is signed in ` +
-          "and a usable model is selected, then try again.";
-        session.fail(message);
-        return { errorDetails: { message } };
+        return publishModelFailure(
+          response,
+          session,
+          ARO_MODEL_PROVIDER_FAILURE_MESSAGE,
+        );
       }
     } finally {
       if (iterator) closeIteratorSafely(iterator);
