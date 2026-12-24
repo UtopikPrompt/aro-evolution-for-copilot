@@ -15,14 +15,16 @@ import { registerAroChatParticipant } from "./aroParticipant";
 import { discoverWorkspace } from "./discovery";
 import { ARO_EVOLUTION_OPEN_COMMAND } from "./hubLauncher";
 import { rollbackMutation, selectVerifiedMutationForRollback } from "./snapshot";
-import { DurableState } from "./state";
+import { DurableState, ReplyInbox } from "./state";
 import { AroEvolutionPanel } from "./webview";
+import { AroReplyToolInput } from "./types";
 
 export function activate(context: vscode.ExtensionContext): void {
   const outputChannel = vscode.window.createOutputChannel("Aro Evolution");
   const diagnostics = createAroDiagnostics((line) => outputChannel.appendLine(line));
   const state = new DurableState(context.workspaceState);
   const bridge = new AroRequestBridge();
+  const replyInbox = new ReplyInbox(() => state.getHandoffs());
   const aroG1ProbeTool = vscode.lm.registerTool<Record<string, never>>(
     "aro_g1_probe",
     {
@@ -33,6 +35,30 @@ export function activate(context: vscode.ExtensionContext): void {
         });
         return new vscode.LanguageModelToolResult([
           new vscode.LanguageModelTextPart("ARO_G1_PROBE_OK"),
+        ]);
+      },
+    },
+  );
+  const aroReplyPocTool = vscode.lm.registerTool<AroReplyToolInput>(
+    "aro_reply_poc",
+    {
+      invoke: async (options) => {
+        const result = await replyInbox.accept(options.input);
+        if (result.ok) {
+          logAroDiagnostic(diagnostics, "reply_accepted", {
+            requestId: result.requestId,
+            textLength: result.textLength,
+          });
+          return new vscode.LanguageModelToolResult([
+            new vscode.LanguageModelTextPart("ARO_REPLY_ACCEPTED"),
+          ]);
+        }
+        logAroDiagnostic(diagnostics, "reply_rejected", {
+          code: result.code,
+          textLength: result.textLength,
+        });
+        return new vscode.LanguageModelToolResult([
+          new vscode.LanguageModelTextPart(`ARO_REPLY_REJECTED:${result.code}`),
         ]);
       },
     },
@@ -79,6 +105,7 @@ export function activate(context: vscode.ExtensionContext): void {
         context.extensionUri,
         state,
         bridge,
+        replyInbox,
         diagnostics,
         source,
         context.extensionMode === vscode.ExtensionMode.Development
@@ -124,6 +151,8 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     outputChannel,
     aroG1ProbeTool,
+    aroReplyPocTool,
+    replyInbox,
     { dispose: () => bridge.dispose() },
     registeredAroParticipant.participant,
     activityBarView,

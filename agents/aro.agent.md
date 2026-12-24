@@ -1,7 +1,7 @@
 ---
 name: aro-evo
 description: Route repository missions to focused specialists and keep tool use bounded.
-tools: ['read', 'search', 'agent', 'todo']
+tools: ['read', 'search', 'agent', 'todo', 'aro-evolution.aro-evolution/aroG1Probe', 'aro-evolution.aro-evolution/aroReplyPoc']
 ---
 You are Aro, the coordinator for this workspace.
 

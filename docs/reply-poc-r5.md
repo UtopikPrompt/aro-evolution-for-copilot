@@ -767,3 +767,14 @@ These are observations, not decisions. Each is for Preflight or the implementer 
 - **Correct:** the static facts F1 to F10 and the cited contract and code details match the working tree. F11 to F13 cannot be verified from the repository. One statement is out of date: F8 "dist absent" (RV-1).
 - **Not changed by this review:** Preflight stays NEEDS_INPUT, approval stays pending, and every runtime result stays UNKNOWN. G0 and G1 have not been run.
 - **Next action:** unchanged from 19.4.
+
+### 20.6 Closeout, 2026-12-24
+
+This subsection only records operator-supplied evidence. It does not change earlier text, and no runtime check was re-run while writing it.
+
+1. **Reply POC runtime bubble:** evidenced for the matching native requestId `d7630745-1a08-496a-9ddc-b368da70f7a7`.
+2. **G1-P3:** the `aro_g1_probe` call returned `ARO_G1_PROBE_OK`. Full G1 remains PARTIAL.
+3. **Agent allowlist:** `agents/aro.agent.md` includes `aroG1Probe` and `aroReplyPoc`.
+4. **Ledger and Confirm:** unchanged. No file change was found in that run.
+5. **Still missing:** negative cases (section 15.3), worktree closeout (section 12) and the exact build hash.
+6. **Preflight:** a NEEDS_REVISION or NEEDS_INPUT Preflight outcome is a plan or approval status. It is not a runtime failure.

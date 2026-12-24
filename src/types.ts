@@ -76,3 +76,43 @@ export interface HandoffLedgerEntry {
   handedOffAt: string;
   confirmedAt?: string;
 }
+
+export const ARO_REPLY_MAX_CHARS = 1500;
+
+export interface AroReplyCredential {
+  requestId: string;
+  replyToken: string;
+}
+
+export interface AroReplyToolInput extends AroReplyCredential {
+  text: string;
+}
+
+export type AroReplyRejectionCode =
+  | "malformed"
+  | "disposed"
+  | "unknown"
+  | "forged"
+  | "duplicate"
+  | "expired"
+  | "terminal"
+  | "oversize";
+
+export type AroReplyInboxResult =
+  | {
+      ok: true;
+      requestId: string;
+      textLength: number;
+    }
+  | {
+      ok: false;
+      code: AroReplyRejectionCode;
+      requestId?: string;
+      textLength: number;
+    };
+
+export interface HandoffReplyMessage {
+  type: "handoffReply";
+  requestId: string;
+  text: string;
+}

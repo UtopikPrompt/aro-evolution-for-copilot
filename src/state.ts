@@ -1,8 +1,15 @@
 import * as vscode from "vscode";
+import { createHash, randomBytes, timingSafeEqual } from "crypto";
+import { performance } from "perf_hooks";
 import {
+  AroReplyCredential,
+  AroReplyInboxResult,
+  AroReplyToolInput,
+  ARO_REPLY_MAX_CHARS,
   ChangeProposal,
   DiscoveryResult,
   HandoffLedgerEntry,
+  HandoffReplyMessage,
   MutationRecord,
 } from "./types";
 
@@ -11,6 +18,23 @@ const PROPOSALS_KEY = "aroEvolution.proposals";
 const MUTATIONS_KEY = "aroEvolution.mutations";
 const HANDOFFS_KEY = "aroEvolution.handoffs";
 const HANDOFF_LIMIT = 50;
+const ARO_REPLY_TTL_MS = 120_000;
+const ARO_REPLY_INBOX_LIMIT = 16;
+const ARO_REPLY_REQUEST_ID_PATTERN = /^native-[0-9a-f-]{36}$/;
+const ARO_REPLY_TOKEN_PATTERN = /^[0-9a-f]{32}$/;
+
+type ReplySink = (message: HandoffReplyMessage) => Thenable<boolean>;
+type ReplyCredentialState =
+  | { kind: "pending" }
+  | { kind: "consumed" }
+  | { kind: "closed"; code: "expired" | "terminal" | "disposed" };
+
+interface ReplyCredentialEntry {
+  requestId: string;
+  tokenDigest: Buffer;
+  issuedAt: number;
+  state: ReplyCredentialState;
+}
 
 export class DurableState {
   constructor(private readonly workspaceState: vscode.Memento) {}
@@ -104,6 +128,189 @@ export class DurableState {
       .slice(0, HANDOFF_LIMIT);
     await this.workspaceState.update(HANDOFFS_KEY, canonical);
   }
+}
+
+export class ReplyInbox {
+  private readonly entries = new Map<string, ReplyCredentialEntry>();
+  private sink: ReplySink | undefined;
+  private sinkGeneration = 0;
+  private disposed = false;
+
+  constructor(
+    private readonly getLedgerEntries: () => readonly HandoffLedgerEntry[],
+  ) {}
+
+  issue(requestId: string): AroReplyCredential {
+    if (this.disposed) throw new Error("The Aro reply inbox has been disposed.");
+    if (!ARO_REPLY_REQUEST_ID_PATTERN.test(requestId)) {
+      throw new Error("Invalid native Aro request ID.");
+    }
+    if (this.entries.has(requestId)) {
+      throw new Error("A reply credential already exists for this request.");
+    }
+
+    const replyToken = randomBytes(16).toString("hex");
+    const entry: ReplyCredentialEntry = {
+      requestId,
+      tokenDigest: digestReplyToken(replyToken),
+      issuedAt: performance.now(),
+      state: { kind: "pending" },
+    };
+    if (this.entries.size >= ARO_REPLY_INBOX_LIMIT) {
+      const oldestRequestId = this.entries.keys().next().value;
+      if (typeof oldestRequestId === "string") this.entries.delete(oldestRequestId);
+    }
+    this.entries.set(requestId, entry);
+    return Object.freeze({ requestId, replyToken });
+  }
+
+  connect(sink: ReplySink): { generation: number; dispose(): void } {
+    if (this.disposed) {
+      throw new Error("The Aro reply inbox has been disposed.");
+    }
+    const generation = ++this.sinkGeneration;
+    this.sink = sink;
+    return {
+      generation,
+      dispose: () => {
+        if (this.sinkGeneration !== generation) return;
+        this.sink = undefined;
+        this.closePending("disposed");
+      },
+    };
+  }
+
+  closeAsTerminal(requestId: string): void {
+    const entry = this.entries.get(requestId);
+    if (entry?.state.kind !== "pending") return;
+    entry.state = { kind: "closed", code: "terminal" };
+  }
+
+  async accept(input: unknown): Promise<AroReplyInboxResult> {
+    const parsed = parseReplyInput(input);
+    if (!parsed) {
+      return {
+        ok: false,
+        code: "malformed",
+        textLength: getReplyTextLength(input),
+      };
+    }
+    if (this.disposed || !this.sink) {
+      return rejected(parsed, "disposed");
+    }
+
+    const entry = this.entries.get(parsed.requestId);
+    if (!entry) return rejected(parsed, "unknown");
+    if (!timingSafeEqual(entry.tokenDigest, digestReplyToken(parsed.replyToken))) {
+      return rejected(parsed, "forged");
+    }
+    if (entry.state.kind === "consumed") {
+      return rejected(parsed, "duplicate");
+    }
+    if (entry.state.kind === "closed") {
+      return rejected(parsed, entry.state.code);
+    }
+    if (performance.now() - entry.issuedAt > ARO_REPLY_TTL_MS) {
+      entry.state = { kind: "closed", code: "expired" };
+      return rejected(parsed, "expired");
+    }
+
+    const ledgerEntry = this.getLedgerEntries().find(
+      (candidate) => candidate.id === parsed.requestId,
+    );
+    if (
+      !ledgerEntry
+      || ledgerEntry.status === "Confirm"
+      || ledgerEntry.status === "Not Completed"
+    ) {
+      entry.state = { kind: "closed", code: "terminal" };
+      return rejected(parsed, "terminal");
+    }
+    if (parsed.text.length > ARO_REPLY_MAX_CHARS) {
+      return rejected(parsed, "oversize");
+    }
+
+    entry.state = { kind: "consumed" };
+    const sink = this.sink;
+    try {
+      if (!sink || await sink({
+        type: "handoffReply",
+        requestId: parsed.requestId,
+        text: parsed.text,
+      }) !== true) {
+        return rejected(parsed, "disposed");
+      }
+    } catch {
+      return rejected(parsed, "disposed");
+    }
+    return {
+      ok: true,
+      requestId: parsed.requestId,
+      textLength: parsed.text.length,
+    };
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.sink = undefined;
+    this.closePending("disposed");
+  }
+
+  private closePending(code: "disposed"): void {
+    for (const entry of this.entries.values()) {
+      if (entry.state.kind === "pending") {
+        entry.state = { kind: "closed", code };
+      }
+    }
+  }
+}
+
+function digestReplyToken(replyToken: string): Buffer {
+  return createHash("sha256").update(replyToken, "utf8").digest();
+}
+
+function parseReplyInput(input: unknown): AroReplyToolInput | undefined {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return undefined;
+  }
+  const candidate = input as Record<string, unknown>;
+  const keys = Object.keys(candidate);
+  if (
+    keys.length !== 3
+    || !keys.every((key) => key === "requestId" || key === "replyToken" || key === "text")
+    || typeof candidate.requestId !== "string"
+    || !ARO_REPLY_REQUEST_ID_PATTERN.test(candidate.requestId)
+    || typeof candidate.replyToken !== "string"
+    || !ARO_REPLY_TOKEN_PATTERN.test(candidate.replyToken)
+    || typeof candidate.text !== "string"
+    || candidate.text.length === 0
+  ) {
+    return undefined;
+  }
+  return {
+    requestId: candidate.requestId,
+    replyToken: candidate.replyToken,
+    text: candidate.text,
+  };
+}
+
+function rejected(
+  input: AroReplyToolInput,
+  code: Extract<AroReplyInboxResult, { ok: false }>["code"],
+): Extract<AroReplyInboxResult, { ok: false }> {
+  return {
+    ok: false,
+    code,
+    requestId: input.requestId,
+    textLength: input.text.length,
+  };
+}
+
+function getReplyTextLength(input: unknown): number {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return 0;
+  const text = (input as Record<string, unknown>).text;
+  return typeof text === "string" ? text.length : 0;
 }
 
 function canonicalizeHandoff(value: unknown): HandoffLedgerEntry | undefined {

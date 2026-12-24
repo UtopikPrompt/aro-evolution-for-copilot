@@ -1,4 +1,5 @@
 import { AroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
+import { AroReplyCredential, ARO_REPLY_MAX_CHARS } from "./types";
 
 export const COPILOT_CHAT_OPEN_COMMAND = "workbench.action.chat.open";
 export const ARO_EXECUTION_MODE_CONFIGURATION_SECTION = "aroEvolution";
@@ -19,15 +20,27 @@ export function addressMissionToAro(mission: string, transportMetadata = ""): st
   return `@aro ${mission}${transportMetadata}`;
 }
 
-export function addressMissionToNativeAro(mission: string): string {
-  return [
+export function addressMissionToNativeAro(
+  mission: string,
+  replyCredential?: AroReplyCredential,
+): string {
+  const prompt = [
     "Act as the Aro coordinator.",
     "Discover the repository declarations and route the mission to the narrowest available specialist.",
     "Use only tools needed for the mission.",
     "Do not claim completion; report a concise result and leave approval-gated file changes to the user.",
-    "",
-    mission.trim(),
-  ].join("\n");
+  ];
+  if (replyCredential) {
+    prompt.push(
+      "",
+      "Return the full reply to the Central Hub by calling aroReplyPoc exactly once.",
+      `Use requestId "${replyCredential.requestId}" and replyToken "${replyCredential.replyToken}".`,
+      `The text must be non-empty plain text and no more than ${ARO_REPLY_MAX_CHARS} UTF-16 code units; do not truncate it.`,
+      "Do not include the reply token in user-visible text.",
+    );
+  }
+  prompt.push("", mission.trim());
+  return prompt.join("\n");
 }
 
 export function getAroExecutionMode(
@@ -44,6 +57,7 @@ export async function handoffMissionToCopilotChat(
   transportMetadata = "",
   diagnostics?: AroDiagnostics,
   executionMode: AroExecutionMode = "participantLm",
+  replyCredential?: AroReplyCredential,
 ): Promise<void> {
   if (mission.trim().length === 0) {
     throw new Error("Enter a mission before sending it to Copilot Chat.");
@@ -55,7 +69,7 @@ export async function handoffMissionToCopilotChat(
     if (executionMode === "native") {
       await executeCommand(COPILOT_CHAT_OPEN_COMMAND, {
         mode: "aro-evo",
-        query: addressMissionToNativeAro(mission),
+        query: addressMissionToNativeAro(mission, replyCredential),
         isPartialQuery: false,
       });
     } else {
@@ -82,6 +96,7 @@ export async function requestCopilotChatHandoff(
   transportMetadata = "",
   diagnostics?: AroDiagnostics,
   executionMode: AroExecutionMode = "participantLm",
+  replyCredential?: AroReplyCredential,
 ): Promise<CopilotChatHandoffResult> {
   try {
     await handoffMissionToCopilotChat(
@@ -90,6 +105,7 @@ export async function requestCopilotChatHandoff(
       transportMetadata,
       diagnostics,
       executionMode,
+      replyCredential,
     );
     return { ok: true };
   } catch (error) {

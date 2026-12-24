@@ -65,6 +65,36 @@
         "tags": [
           "readonly"
         ]
+      },
+      {
+        "name": "aro_reply_poc",
+        "toolReferenceName": "aroReplyPoc",
+        "displayName": "ARO Reply POC",
+        "modelDescription": "Delivers one authenticated plain-text reply to the live Aro Evolution Hub. The text is limited to 1500 UTF-16 code units.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "requestId": {
+              "type": "string",
+              "pattern": "^native-[0-9a-f-]{36}$"
+            },
+            "replyToken": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "requestId",
+            "replyToken",
+            "text"
+          ],
+          "additionalProperties": false
+        }
       }
     ],
     "chatAgents": [

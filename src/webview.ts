@@ -18,7 +18,8 @@ import {
   persistAroChatModelSelection,
 } from "./aroModelSelection";
 import { ARO_MODEL_PROBE_COMMAND } from "./aroModelProbe";
-import { DurableState } from "./state";
+import { DurableState, ReplyInbox } from "./state";
+import { ARO_REPLY_MAX_CHARS } from "./types";
 
 export function renderAroEvolutionHtml(): string {
   const nonce = crypto.randomBytes(16).toString("hex");
@@ -276,6 +277,7 @@ export function renderAroEvolutionHtml(): string {
     let probing = false;
     const requests = new Map();
     const handoffDecisions = new Map();
+    const handoffReplies = new Set();
     let generation = 0;
 
     function appendMessage(label, text, kind) {
@@ -405,6 +407,19 @@ export function renderAroEvolutionHtml(): string {
         probeStatus.dataset.pass = passed ? 'true' : 'false';
         return;
       }
+      if (message.type === 'handoffReply') {
+        if (
+          typeof message.requestId !== 'string'
+          || !/^native-[0-9a-f-]{36}$/.test(message.requestId)
+          || typeof message.text !== 'string'
+          || message.text.length === 0
+          || message.text.length > ${ARO_REPLY_MAX_CHARS}
+          || handoffReplies.has(message.requestId)
+        ) return;
+        handoffReplies.add(message.requestId);
+        appendMessage('Aro reply', message.text, 'assistant');
+        return;
+      }
       if (message.type === 'handoffDecisionRecorded') {
         if (typeof message.requestId !== 'string') return;
         if (message.status !== 'Confirm' && message.status !== 'Not Completed') return;
@@ -526,20 +541,27 @@ export function renderAroEvolutionHtml(): string {
 export class AroEvolutionPanel {
   public static current: AroEvolutionPanel | undefined;
   private readonly mirrorConnection: { generation: number; dispose(): void };
+  private readonly replyConnection: { generation: number; dispose(): void };
 
   private constructor(
     private readonly panel: vscode.WebviewPanel,
     private readonly bridge: AroRequestBridge,
+    private readonly replyInbox: ReplyInbox,
     private readonly state: DurableState,
     private readonly diagnostics?: AroDiagnostics,
   ) {
     const modelDependencies = createAroChatModelHubDependencies();
+    const replyConnection = this.replyInbox.connect(
+      (message) => this.panel.webview.postMessage(message),
+    );
+    this.replyConnection = replyConnection;
     this.panel.webview.onDidReceiveMessage(async (message: unknown) => {
       await handleAroEvolutionHubMessage(message, {
         executeCommand: (command, ...args) => vscode.commands.executeCommand(command, ...args),
         postMessage: (outbound) => this.panel.webview.postMessage(outbound),
         showErrorMessage: (error) => vscode.window.showErrorMessage(error),
         bridge: this.bridge,
+        replyInbox: this.replyInbox,
         state: this.state,
         diagnostics: this.diagnostics,
         modelSelection: modelDependencies,
@@ -559,6 +581,7 @@ export class AroEvolutionPanel {
     });
     this.panel.onDidDispose(() => {
       this.mirrorConnection.dispose();
+      this.replyConnection.dispose();
       AroEvolutionPanel.current = undefined;
       logAroDiagnostic(this.diagnostics, "hub_panel_disposed");
     });
@@ -568,6 +591,7 @@ export class AroEvolutionPanel {
     extensionUri: vscode.Uri,
     state: DurableState,
     bridge: AroRequestBridge,
+    replyInbox: ReplyInbox,
     diagnostics?: AroDiagnostics,
     source = "unknown",
     title = "Aro Evolution",
@@ -586,7 +610,13 @@ export class AroEvolutionPanel {
         { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
       );
       logAroDiagnostic(diagnostics, "hub_panel_created", { source });
-      AroEvolutionPanel.current = new AroEvolutionPanel(panel, bridge, state, diagnostics);
+      AroEvolutionPanel.current = new AroEvolutionPanel(
+        panel,
+        bridge,
+        replyInbox,
+        state,
+        diagnostics,
+      );
       return AroEvolutionPanel.current;
     } catch (error) {
       logAroDiagnostic(diagnostics, "hub_open_failed", {
@@ -603,6 +633,7 @@ export interface AroEvolutionHubMessageDependencies {
   postMessage: (message: unknown) => Thenable<boolean>;
   showErrorMessage: (message: string) => Thenable<string | undefined>;
   bridge: AroRequestBridge;
+  replyInbox: ReplyInbox;
   state: DurableState;
   diagnostics?: AroDiagnostics;
   modelSelection?: AroChatModelHubDependencies;
@@ -655,15 +686,21 @@ export async function handleAroEvolutionHubMessage(
   const executionMode = dependencies.getExecutionMode();
   if (executionMode === "native") {
     const requestId = `native-${crypto.randomUUID()}`;
+    const replyCredential = dependencies.replyInbox.issue(requestId);
     await dependencies.state.recordHandoff(requestId);
+    logAroDiagnostic(dependencies.diagnostics, "reply_issued", { requestId });
     const result = await requestCopilotChatHandoff(
       message.mission,
       dependencies.executeCommand,
       "",
       dependencies.diagnostics,
       "native",
+      replyCredential,
     );
-    if (!result.ok) await dependencies.state.markHandoffNotCompleted(requestId);
+    if (!result.ok) {
+      dependencies.replyInbox.closeAsTerminal(requestId);
+      await dependencies.state.markHandoffNotCompleted(requestId);
+    }
     try {
       await dependencies.postMessage({
         type: "handoffResult",
