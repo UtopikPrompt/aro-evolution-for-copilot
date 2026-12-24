@@ -23,6 +23,33 @@ export function activate(context: vscode.ExtensionContext): void {
   const diagnostics = createAroDiagnostics((line) => outputChannel.appendLine(line));
   const state = new DurableState(context.workspaceState);
   const bridge = new AroRequestBridge();
+  const aroG1ProbeTool = vscode.lm.registerTool<Record<string, never>>(
+    "aro_g1_probe",
+    {
+      invoke: (options) => {
+        logAroDiagnostic(diagnostics, "g1_probe_invoked", {
+          inLmTools: vscode.lm.tools.some((tool) => tool.name === "aro_g1_probe"),
+          hasChatToken: options.toolInvocationToken !== undefined,
+        });
+        return new vscode.LanguageModelToolResult([
+          new vscode.LanguageModelTextPart("ARO_G1_PROBE_OK"),
+        ]);
+      },
+    },
+  );
+  logAroDiagnostic(diagnostics, "g1_runtime", {
+    vscodeVersion: vscode.version,
+    appName: vscode.env.appName,
+  });
+  const aroToolNames = vscode.lm.tools
+    .map((tool) => tool.name)
+    .filter((name) => name.toLowerCase().includes("aro"))
+    .sort()
+    .join(",");
+  logAroDiagnostic(diagnostics, "g1_lm_tools", {
+    total: vscode.lm.tools.length,
+    aroToolNames,
+  });
   const registeredAroParticipant = registerAroChatParticipant(
     (id, handler) => vscode.chat.createChatParticipant(id, handler),
     {
@@ -96,6 +123,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   context.subscriptions.push(
     outputChannel,
+    aroG1ProbeTool,
     { dispose: () => bridge.dispose() },
     registeredAroParticipant.participant,
     activityBarView,

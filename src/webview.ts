@@ -71,6 +71,13 @@ export function renderAroEvolutionHtml(): string {
       font-size: 12px;
     }
     .failed-message .message-body { color: var(--vscode-errorForeground); }
+    .handoff-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .handoff-actions button { min-width: 0; padding: 5px 10px; font-size: 12px; }
     .composer-region {
       padding: 12px max(18px, calc((100% - 820px) / 2)) 18px;
       border-top: 1px solid var(--vscode-panel-border);
@@ -268,6 +275,7 @@ export function renderAroEvolutionHtml(): string {
     let sending = false;
     let probing = false;
     const requests = new Map();
+    const handoffDecisions = new Map();
     let generation = 0;
 
     function appendMessage(label, text, kind) {
@@ -283,6 +291,28 @@ export function renderAroEvolutionHtml(): string {
       conversation.appendChild(article);
       conversation.scrollTop = conversation.scrollHeight;
       return body;
+    }
+
+    function appendHandoffDecisionActions(status, requestId) {
+      const actions = document.createElement('div');
+      actions.className = 'handoff-actions';
+      const confirm = document.createElement('button');
+      confirm.type = 'button';
+      confirm.textContent = 'Confirm';
+      const notCompleted = document.createElement('button');
+      notCompleted.type = 'button';
+      notCompleted.textContent = 'Not Completed';
+      const recordDecision = (type) => {
+        confirm.disabled = true;
+        notCompleted.disabled = true;
+        status.textContent = 'Recording decision…';
+        vscode.postMessage({ type, requestId });
+      };
+      confirm.addEventListener('click', () => recordDecision('confirmHandoff'));
+      notCompleted.addEventListener('click', () => recordDecision('handoffNotCompleted'));
+      actions.append(confirm, notCompleted);
+      status.closest('.message').appendChild(actions);
+      handoffDecisions.set(requestId, { status, actions });
     }
 
     function resizeInput() {
@@ -375,6 +405,16 @@ export function renderAroEvolutionHtml(): string {
         probeStatus.dataset.pass = passed ? 'true' : 'false';
         return;
       }
+      if (message.type === 'handoffDecisionRecorded') {
+        if (typeof message.requestId !== 'string') return;
+        if (message.status !== 'Confirm' && message.status !== 'Not Completed') return;
+        const decision = handoffDecisions.get(message.requestId);
+        if (!decision) return;
+        decision.actions.remove();
+        decision.status.textContent = 'Decision recorded: ' + message.status + '.';
+        handoffDecisions.delete(message.requestId);
+        return;
+      }
       if (message.type === 'handoffRegistered') {
         if (message.generation < generation) return;
         generation = message.generation;
@@ -406,8 +446,11 @@ export function renderAroEvolutionHtml(): string {
           } else {
             const pending = conversation.querySelector('[data-pending="true"]');
             if (pending) {
-              pending.textContent = 'Copilot Chat handoff command completed. Verify the Aro agent and completion in Copilot Chat.';
+              pending.textContent = 'Handoff opened in Copilot Chat. Awaiting confirmation.';
               delete pending.dataset.pending;
+              if (message.confirmationRequired === true && typeof message.requestId === 'string') {
+                appendHandoffDecisionActions(pending, message.requestId);
+              }
             }
           }
         }
@@ -487,6 +530,7 @@ export class AroEvolutionPanel {
   private constructor(
     private readonly panel: vscode.WebviewPanel,
     private readonly bridge: AroRequestBridge,
+    private readonly state: DurableState,
     private readonly diagnostics?: AroDiagnostics,
   ) {
     const modelDependencies = createAroChatModelHubDependencies();
@@ -496,6 +540,7 @@ export class AroEvolutionPanel {
         postMessage: (outbound) => this.panel.webview.postMessage(outbound),
         showErrorMessage: (error) => vscode.window.showErrorMessage(error),
         bridge: this.bridge,
+        state: this.state,
         diagnostics: this.diagnostics,
         modelSelection: modelDependencies,
         getExecutionMode: () =>
@@ -521,7 +566,7 @@ export class AroEvolutionPanel {
 
   static async open(
     extensionUri: vscode.Uri,
-    _state: DurableState,
+    state: DurableState,
     bridge: AroRequestBridge,
     diagnostics?: AroDiagnostics,
     source = "unknown",
@@ -541,7 +586,7 @@ export class AroEvolutionPanel {
         { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [extensionUri] },
       );
       logAroDiagnostic(diagnostics, "hub_panel_created", { source });
-      AroEvolutionPanel.current = new AroEvolutionPanel(panel, bridge, diagnostics);
+      AroEvolutionPanel.current = new AroEvolutionPanel(panel, bridge, state, diagnostics);
       return AroEvolutionPanel.current;
     } catch (error) {
       logAroDiagnostic(diagnostics, "hub_open_failed", {
@@ -558,6 +603,7 @@ export interface AroEvolutionHubMessageDependencies {
   postMessage: (message: unknown) => Thenable<boolean>;
   showErrorMessage: (message: string) => Thenable<string | undefined>;
   bridge: AroRequestBridge;
+  state: DurableState;
   diagnostics?: AroDiagnostics;
   modelSelection?: AroChatModelHubDependencies;
   getExecutionMode: () => AroExecutionMode;
@@ -589,9 +635,27 @@ export async function handleAroEvolutionHubMessage(
     await postModelProbeResult(dependencies);
     return;
   }
+  if (isConfirmHandoffMessage(message)) {
+    if (await dependencies.state.confirmHandoff(message.requestId)) {
+      await postHandoffDecisionRecorded(dependencies, message.requestId, "Confirm");
+    }
+    return;
+  }
+  if (isHandoffNotCompletedMessage(message)) {
+    if (await dependencies.state.markHandoffNotCompleted(message.requestId)) {
+      await postHandoffDecisionRecorded(
+        dependencies,
+        message.requestId,
+        "Not Completed",
+      );
+    }
+    return;
+  }
   if (!isHandoffMissionMessage(message)) return;
   const executionMode = dependencies.getExecutionMode();
   if (executionMode === "native") {
+    const requestId = `native-${crypto.randomUUID()}`;
+    await dependencies.state.recordHandoff(requestId);
     const result = await requestCopilotChatHandoff(
       message.mission,
       dependencies.executeCommand,
@@ -599,50 +663,20 @@ export async function handleAroEvolutionHubMessage(
       dependencies.diagnostics,
       "native",
     );
-    if (result.ok) {
-      try {
-        await dependencies.postMessage({
-          type: "handoffResult",
-          ...result,
-          requestId: `native-${crypto.randomUUID()}`,
-          generation: 0,
-        });
-      } catch {
-        // Native handoff status is non-fatal when the Hub is unavailable.
-      }
-      return;
-    }
-
-    const registered = dependencies.bridge.register();
-    try {
-      await dependencies.postMessage({
-        type: "handoffRegistered",
-        requestId: registered.requestId,
-        generation: registered.generation,
-      });
-    } catch {
-      // The legacy fallback remains usable when mirroring is unavailable.
-    }
-    const fallback = await requestCopilotChatHandoff(
-      message.mission,
-      dependencies.executeCommand,
-      registered.transportMetadata,
-      dependencies.diagnostics,
-      "participantLm",
-    );
-    if (!fallback.ok) {
-      dependencies.bridge.fail(registered.requestId, fallback.error);
-      await dependencies.showErrorMessage(fallback.error);
-    }
+    if (!result.ok) await dependencies.state.markHandoffNotCompleted(requestId);
     try {
       await dependencies.postMessage({
         type: "handoffResult",
-        ...fallback,
-        requestId: registered.requestId,
-        generation: registered.generation,
+        ...result,
+        requestId,
+        generation: 0,
+        confirmationRequired: result.ok,
       });
     } catch {
-      // Mirroring is non-fatal; the legacy participant owns the model stream.
+      // Native handoff status is non-fatal when the Hub is unavailable.
+    }
+    if (!result.ok) {
+      await dependencies.showErrorMessage(result.error);
     }
     return;
   }
@@ -687,6 +721,22 @@ async function postModelState(
     await dependencies.postMessage({ type: "modelState", state });
   } catch {
     // A model-state notification is non-fatal when the Hub has been disposed.
+  }
+}
+
+async function postHandoffDecisionRecorded(
+  dependencies: AroEvolutionHubMessageDependencies,
+  requestId: string,
+  status: "Confirm" | "Not Completed",
+): Promise<void> {
+  try {
+    await dependencies.postMessage({
+      type: "handoffDecisionRecorded",
+      requestId,
+      status,
+    });
+  } catch {
+    // The durable decision remains recorded when the Hub is unavailable.
   }
 }
 
@@ -773,4 +823,22 @@ function isProbeSelectedModelMessage(
   return typeof value === "object"
     && value !== null
     && (value as Record<string, unknown>).type === "probeSelectedModel";
+}
+
+function isConfirmHandoffMessage(
+  value: unknown,
+): value is { type: "confirmHandoff"; requestId: string } {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return candidate.type === "confirmHandoff"
+    && typeof candidate.requestId === "string";
+}
+
+function isHandoffNotCompletedMessage(
+  value: unknown,
+): value is { type: "handoffNotCompleted"; requestId: string } {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return candidate.type === "handoffNotCompleted"
+    && typeof candidate.requestId === "string";
 }

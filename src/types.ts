@@ -64,3 +64,15 @@ export interface RollbackResult {
   expectedExisted: boolean;
   error?: string;
 }
+
+export type HandoffLedgerStatus =
+  | "Awaiting confirmation"
+  | "Confirm"
+  | "Not Completed";
+
+export interface HandoffLedgerEntry {
+  id: string;
+  status: HandoffLedgerStatus;
+  handedOffAt: string;
+  confirmedAt?: string;
+}

@@ -54,7 +54,7 @@ export async function handoffMissionToCopilotChat(
   try {
     if (executionMode === "native") {
       await executeCommand(COPILOT_CHAT_OPEN_COMMAND, {
-        mode: "aro",
+        mode: "aro-evo",
         query: addressMissionToNativeAro(mission),
         isPartialQuery: false,
       });

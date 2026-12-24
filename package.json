@@ -50,6 +50,23 @@
         "isSticky": false
       }
     ],
+    "languageModelTools": [
+      {
+        "name": "aro_g1_probe",
+        "toolReferenceName": "aroG1Probe",
+        "displayName": "ARO G1 Probe",
+        "modelDescription": "Returns the fixed read-only ARO G1 probe response.",
+        "canBeReferencedInPrompt": true,
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        },
+        "tags": [
+          "readonly"
+        ]
+      }
+    ],
     "chatAgents": [
       {
         "path": "./agents/aro.agent.md"

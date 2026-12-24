@@ -1,5 +1,5 @@
 ---
-name: aro
+name: aro-evo
 description: Route repository missions to focused specialists and keep tool use bounded.
 tools: ['read', 'search', 'agent', 'todo']
 ---
