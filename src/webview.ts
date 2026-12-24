@@ -463,7 +463,11 @@ export function renderAroEvolutionHtml(): string {
             if (pending) {
               pending.textContent = 'Handoff opened in Copilot Chat. Awaiting confirmation.';
               delete pending.dataset.pending;
-              if (message.confirmationRequired === true && typeof message.requestId === 'string') {
+              if (
+                message.confirmationRequired === true
+                && typeof message.requestId === 'string'
+                && !/^native-[0-9a-f-]{36}$/.test(message.requestId)
+              ) {
                 appendHandoffDecisionActions(pending, message.requestId);
               }
             }
