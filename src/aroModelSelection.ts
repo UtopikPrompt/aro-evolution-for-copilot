@@ -5,6 +5,10 @@ export const ARO_MODEL_ID_CONFIGURATION_KEY = "modelId";
 export const ARO_MODEL_SELECT_COMMAND = "aroEvolution.selectChatModel";
 export const ARO_MODEL_VENDOR = "copilot";
 
+export type AroSelectChatModels = (
+  selector?: vscode.LanguageModelChatSelector,
+) => Thenable<vscode.LanguageModelChat[]>;
+
 export interface AroModelQuickPickItem {
   readonly label: string;
   readonly description?: string;
@@ -26,17 +30,13 @@ export interface AroChatModelState {
 }
 
 export interface AroChatModelHubDependencies {
-  readonly selectChatModels?: (
-    selector?: vscode.LanguageModelChatSelector,
-  ) => Thenable<vscode.LanguageModelChat[]>;
+  readonly selectChatModels?: AroSelectChatModels;
   readonly getConfiguredModelId: () => string;
   readonly saveModelId: (modelId: string) => Thenable<void>;
 }
 
 export interface SelectAroChatModelDependencies {
-  readonly selectChatModels?: (
-    selector?: vscode.LanguageModelChatSelector,
-  ) => Thenable<vscode.LanguageModelChat[]>;
+  readonly selectChatModels?: AroSelectChatModels;
   readonly pickModel: (
     items: readonly AroModelQuickPickItem[],
   ) => PromiseLike<AroModelQuickPickItem | undefined>;
@@ -48,13 +48,37 @@ export interface SelectAroChatModelDependencies {
 function failureDetail(error: unknown): string {
   return error instanceof Error && error.message
     ? error.message
-    : "An unexpected error occurred.";
+    : typeof error === "string" && error
+      ? error
+      : "An unexpected error occurred.";
+}
+
+export async function listAroCopilotChatModels(
+  selectChatModels: AroSelectChatModels,
+  selector: vscode.LanguageModelChatSelector = { vendor: ARO_MODEL_VENDOR },
+): Promise<vscode.LanguageModelChat[]> {
+  const models = await selectChatModels(selector);
+  return models.filter((model) => (
+    model.vendor === ARO_MODEL_VENDOR
+    && typeof model.id === "string"
+    && model.id.length > 0
+  ));
 }
 
 export async function getAroChatModelState(
   dependencies: AroChatModelHubDependencies,
 ): Promise<AroChatModelState> {
-  const configuredModelId = dependencies.getConfiguredModelId();
+  let configuredModelId = "";
+  try {
+    configuredModelId = dependencies.getConfiguredModelId();
+  } catch (error) {
+    return {
+      models: [],
+      configuredModelId,
+      error: `The workspace model setting could not be read. ${failureDetail(error)}`,
+    };
+  }
+
   if (typeof dependencies.selectChatModels !== "function") {
     return {
       models: [],
@@ -63,30 +87,45 @@ export async function getAroChatModelState(
     };
   }
 
+  let available: vscode.LanguageModelChat[];
   try {
-    const models = await dependencies.selectChatModels({ vendor: ARO_MODEL_VENDOR });
-    return {
-      models: models
-        .filter((model) => (
-          model.vendor === ARO_MODEL_VENDOR
-          && typeof model.id === "string"
-          && model.id.length > 0
-        ))
-        .map((model) => ({
-          id: model.id,
-          name: model.name || model.id,
-          ...(model.family ? { family: model.family } : {}),
-          ...(model.version ? { version: model.version } : {}),
-        })),
-      configuredModelId,
-    };
-  } catch {
+    available = await listAroCopilotChatModels(dependencies.selectChatModels);
+  } catch (error) {
     return {
       models: [],
       configuredModelId,
-      error: "Copilot Chat models could not be loaded. Check Copilot Chat sign-in and try again.",
+      error: `Copilot Chat models could not be loaded. ${failureDetail(error)}`,
     };
   }
+
+  const models = available.map(toAroChatModelMetadata);
+  if (models.length === 0) {
+    return {
+      models,
+      configuredModelId,
+      error: "No Copilot Chat models are currently available. Sign in to Copilot, confirm a model is enabled, and refresh.",
+    };
+  }
+
+  if (configuredModelId) {
+    const matches = models.filter((model) => model.id === configuredModelId);
+    if (matches.length === 0) {
+      return {
+        models,
+        configuredModelId,
+        error: `Configured Copilot model "${configuredModelId}" is no longer available. Select an available model in the Hub.`,
+      };
+    }
+    if (matches.length !== 1) {
+      return {
+        models,
+        configuredModelId,
+        error: `Configured Copilot model "${configuredModelId}" did not match exactly one available model. Select a different model in the Hub.`,
+      };
+    }
+  }
+
+  return { models, configuredModelId };
 }
 
 export async function persistAroChatModelSelection(
@@ -94,15 +133,13 @@ export async function persistAroChatModelSelection(
   dependencies: AroChatModelHubDependencies,
 ): Promise<AroChatModelState> {
   const current = await getAroChatModelState(dependencies);
-  if (
-    current.error
-    || (modelId !== "" && !current.models.some((model) => model.id === modelId))
-  ) {
+  const matches = current.models.filter((model) => model.id === modelId);
+  if (!modelId || matches.length !== 1) {
     return {
       ...current,
-      error: modelId === ""
-        ? current.error ?? "The Chat-selected model could not be restored."
-        : `Copilot model "${modelId}" is not currently available. Choose an available model and try again.`,
+      error: current.models.length === 0
+        ? current.error ?? "No Copilot Chat models are currently available."
+        : `Copilot model "${modelId || "(empty)"}" is not exactly available. Select an available model and try again.`,
     };
   }
 
@@ -113,10 +150,10 @@ export async function persistAroChatModelSelection(
       configuredModelId: modelId,
       error: undefined,
     };
-  } catch {
+  } catch (error) {
     return {
       ...current,
-      error: "The model selection could not be saved for this workspace. Check workspace configuration and try again.",
+      error: `The model selection could not be saved for this workspace. ${failureDetail(error)}`,
     };
   }
 }
@@ -133,7 +170,7 @@ export async function selectAroChatModel(
 
   let models: vscode.LanguageModelChat[];
   try {
-    models = await dependencies.selectChatModels({ vendor: ARO_MODEL_VENDOR });
+    models = await listAroCopilotChatModels(dependencies.selectChatModels);
   } catch (error) {
     await dependencies.showErrorMessage(
       `Aro could not list Copilot Chat models. ${failureDetail(error)}`,
@@ -141,12 +178,7 @@ export async function selectAroChatModel(
     return undefined;
   }
 
-  const available = models.filter((model) => (
-    model.vendor === ARO_MODEL_VENDOR
-    && typeof model.id === "string"
-    && model.id.length > 0
-  ));
-  if (available.length === 0) {
+  if (models.length === 0) {
     await dependencies.showErrorMessage(
       "No Copilot Chat models are currently available. Sign in to Copilot, confirm a model is enabled, and try again.",
     );
@@ -155,20 +187,14 @@ export async function selectAroChatModel(
 
   let selected: AroModelQuickPickItem | undefined;
   try {
-    selected = await dependencies.pickModel([
-      {
-        label: "Use Chat-selected model",
-        description: "Default",
-        detail: "Do not override the model selected in Copilot Chat.",
-        modelId: "",
-      },
-      ...available.map((model) => ({
-        label: model.name || model.id,
+    selected = await dependencies.pickModel(
+      models.map((model) => ({
+        label: toAroChatModelMetadata(model).name,
         description: model.id,
         detail: [model.family, model.version].filter(Boolean).join(" · ") || undefined,
         modelId: model.id,
       })),
-    ]);
+    );
   } catch (error) {
     await dependencies.showErrorMessage(
       `Aro could not open the model picker. ${failureDetail(error)}`,
@@ -187,9 +213,16 @@ export async function selectAroChatModel(
   }
 
   await dependencies.showInformationMessage(
-    selected.modelId
-      ? `Aro will use ${selected.label} (${selected.modelId}) in this workspace.`
-      : "Aro will use the model selected in Copilot Chat.",
+    `Aro will use ${selected.label} (${selected.modelId}) in this workspace.`,
   );
   return selected.modelId;
+}
+
+function toAroChatModelMetadata(model: vscode.LanguageModelChat): AroChatModelMetadata {
+  return {
+    id: model.id,
+    name: model.name || model.id,
+    ...(model.family ? { family: model.family } : {}),
+    ...(model.version ? { version: model.version } : {}),
+  };
 }

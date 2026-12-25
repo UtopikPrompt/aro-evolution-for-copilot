@@ -8,23 +8,24 @@ import {
 } from "./aroModelSelection";
 import {
   ARO_MODEL_PROBE_COMMAND,
-  probeAroSelectedModel,
+  probeConfiguredAroModel,
 } from "./aroModelProbe";
-import { AroRequestBridge } from "./aroMirrorBridge";
-import { registerAroChatParticipant } from "./aroParticipant";
 import { discoverWorkspace } from "./discovery";
 import { ARO_EVOLUTION_OPEN_COMMAND } from "./hubLauncher";
 import { rollbackMutation, selectVerifiedMutationForRollback } from "./snapshot";
-import { DurableState, ReplyInbox } from "./state";
+import { DurableState } from "./state";
 import { AroEvolutionPanel } from "./webview";
-import { AroReplyToolInput } from "./types";
 
 export function activate(context: vscode.ExtensionContext): void {
   const outputChannel = vscode.window.createOutputChannel("Aro Evolution");
   const diagnostics = createAroDiagnostics((line) => outputChannel.appendLine(line));
   const state = new DurableState(context.workspaceState);
-  const bridge = new AroRequestBridge();
-  const replyInbox = new ReplyInbox(() => state.getHandoffs());
+  const canSendRequest = (model: vscode.LanguageModelChat) =>
+    context.languageModelAccessInformation.canSendRequest(model);
+  // Queued first, so no history read or new run sees an earlier session's "running".
+  void state.reconcileHubDirectLmOutcomes().then(undefined, () => {
+    logAroDiagnostic(diagnostics, "hub_run_reconciliation_failed");
+  });
   const aroG1ProbeTool = vscode.lm.registerTool<Record<string, never>>(
     "aro_g1_probe",
     {
@@ -35,30 +36,6 @@ export function activate(context: vscode.ExtensionContext): void {
         });
         return new vscode.LanguageModelToolResult([
           new vscode.LanguageModelTextPart("ARO_G1_PROBE_OK"),
-        ]);
-      },
-    },
-  );
-  const aroReplyPocTool = vscode.lm.registerTool<AroReplyToolInput>(
-    "aro_reply_poc",
-    {
-      invoke: async (options) => {
-        const result = await replyInbox.accept(options.input);
-        if (result.ok) {
-          logAroDiagnostic(diagnostics, "reply_accepted", {
-            requestId: result.requestId,
-            textLength: result.textLength,
-          });
-          return new vscode.LanguageModelToolResult([
-            new vscode.LanguageModelTextPart("ARO_REPLY_ACCEPTED"),
-          ]);
-        }
-        logAroDiagnostic(diagnostics, "reply_rejected", {
-          code: result.code,
-          textLength: result.textLength,
-        });
-        return new vscode.LanguageModelToolResult([
-          new vscode.LanguageModelTextPart(`ARO_REPLY_REJECTED:${result.code}`),
         ]);
       },
     },
@@ -76,21 +53,6 @@ export function activate(context: vscode.ExtensionContext): void {
     total: vscode.lm.tools.length,
     aroToolNames,
   });
-  const registeredAroParticipant = registerAroChatParticipant(
-    (id, handler) => vscode.chat.createChatParticipant(id, handler),
-    {
-      bridge,
-      userMessage: vscode.LanguageModelChatMessage.User,
-      assistantMessage: vscode.LanguageModelChatMessage.Assistant,
-      diagnostics,
-      getConfiguredModelId: () =>
-        vscode.workspace.getConfiguration(ARO_MODEL_CONFIGURATION_SECTION)
-          .get<string>(ARO_MODEL_ID_CONFIGURATION_KEY, ""),
-      selectChatModels: typeof vscode.lm?.selectChatModels === "function"
-        ? (selector) => vscode.lm.selectChatModels(selector)
-        : undefined,
-    },
-  );
   const activityBarView = vscode.window.createTreeView("aroEvolutionSidebar", {
     treeDataProvider: {
       getTreeItem: (element: vscode.TreeItem) => element,
@@ -104,13 +66,12 @@ export function activate(context: vscode.ExtensionContext): void {
       await AroEvolutionPanel.open(
         context.extensionUri,
         state,
-        bridge,
-        replyInbox,
         diagnostics,
         source,
         context.extensionMode === vscode.ExtensionMode.Development
           ? "Aro Development Host"
           : "Aro Evolution",
+        canSendRequest,
       );
       return true;
     } catch (error) {
@@ -151,10 +112,6 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     outputChannel,
     aroG1ProbeTool,
-    aroReplyPocTool,
-    replyInbox,
-    { dispose: () => bridge.dispose() },
-    registeredAroParticipant.participant,
     activityBarView,
     activityBarView.onDidChangeVisibility(async ({ visible }) => {
       if (visible) await openHubFromActivityBar();
@@ -218,8 +175,8 @@ export function activate(context: vscode.ExtensionContext): void {
           ? (selector) => vscode.lm.selectChatModels(selector)
           : undefined,
         pickModel: (items) => vscode.window.showQuickPick([...items], {
-          title: "Select Aro Chat Model",
-          placeHolder: "Choose the Copilot model Aro should use in this workspace",
+          title: "Select Aro Copilot Model",
+          placeHolder: "Choose the specific Copilot model Aro Evolution should use in this workspace",
         }),
         saveModelId: (modelId) =>
           vscode.workspace.getConfiguration(ARO_MODEL_CONFIGURATION_SECTION).update(
@@ -232,17 +189,7 @@ export function activate(context: vscode.ExtensionContext): void {
       });
     }),
     vscode.commands.registerCommand(ARO_MODEL_PROBE_COMMAND, async () => {
-      const result = await probeAroSelectedModel({
-        getConfiguredModelId: () =>
-          vscode.workspace.getConfiguration(ARO_MODEL_CONFIGURATION_SECTION)
-            .get<string>(ARO_MODEL_ID_CONFIGURATION_KEY, ""),
-        selectChatModels: typeof vscode.lm?.selectChatModels === "function"
-          ? (selector) => vscode.lm.selectChatModels(selector)
-          : undefined,
-        userMessage: vscode.LanguageModelChatMessage.User,
-        createCancellationTokenSource: () => new vscode.CancellationTokenSource(),
-        diagnostics,
-      });
+      const result = await probeConfiguredAroModel(diagnostics, canSendRequest);
       outputChannel.show(true);
       if (result.status === "first_chunk") {
         void vscode.window.showInformationMessage(

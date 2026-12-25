@@ -1,6 +1,11 @@
+import { randomUUID } from "crypto";
 import * as vscode from "vscode";
 import { AroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
-import { ARO_MODEL_VENDOR } from "./aroModelSelection";
+import {
+  ARO_MODEL_CONFIGURATION_SECTION,
+  ARO_MODEL_ID_CONFIGURATION_KEY,
+  ARO_MODEL_VENDOR,
+} from "./aroModelSelection";
 
 export const ARO_MODEL_PROBE_COMMAND = "aroEvolution.probeSelectedModel";
 export const ARO_MODEL_PROBE_TIMEOUT_MS = 15_000;
@@ -9,6 +14,7 @@ export type AroModelProbeStatus =
   | "first_chunk"
   | "no_model_configured"
   | "selection_unavailable"
+  | "selection_timeout"
   | "selection_failed"
   | "model_not_available"
   | "send_request_timeout"
@@ -44,7 +50,30 @@ export interface AroModelProbeDependencies {
   ) => Thenable<vscode.LanguageModelChat[]>;
   readonly userMessage: typeof vscode.LanguageModelChatMessage.User;
   readonly createCancellationTokenSource: () => ProbeCancellationTokenSource;
+  readonly canSendRequest?: (
+    model: vscode.LanguageModelChat,
+  ) => boolean | undefined;
   readonly diagnostics?: AroDiagnostics;
+}
+
+export function probeConfiguredAroModel(
+  diagnostics?: AroDiagnostics,
+  canSendRequest?: (
+    model: vscode.LanguageModelChat,
+  ) => boolean | undefined,
+): Promise<AroModelProbeResult> {
+  return probeAroSelectedModel({
+    getConfiguredModelId: () =>
+      vscode.workspace.getConfiguration(ARO_MODEL_CONFIGURATION_SECTION)
+        .get<string>(ARO_MODEL_ID_CONFIGURATION_KEY, ""),
+    selectChatModels: typeof vscode.lm?.selectChatModels === "function"
+      ? (selector) => vscode.lm.selectChatModels(selector)
+      : undefined,
+    userMessage: vscode.LanguageModelChatMessage.User,
+    createCancellationTokenSource: () => new vscode.CancellationTokenSource(),
+    canSendRequest,
+    diagnostics,
+  });
 }
 
 class ProbeTimeoutError extends Error {}
@@ -81,9 +110,11 @@ function safeErrorName(error: unknown): string {
 
 function diagnosticResult(
   result: AroModelProbeResult,
+  runId: string,
   errorName?: string,
 ): Record<string, string | number | boolean> {
   const details: Record<string, string | number | boolean> = {
+    runId,
     status: result.status,
     modelId: result.modelId,
     modelVendor: result.modelVendor,
@@ -108,13 +139,14 @@ export async function probeAroSelectedModel(
   dependencies: AroModelProbeDependencies,
 ): Promise<AroModelProbeResult> {
   const timeoutMs = ARO_MODEL_PROBE_TIMEOUT_MS;
+  const runId = `probe-${randomUUID()}`;
   const configured = dependencies.getConfiguredModelId();
   const modelId = typeof configured === "string" ? configured.trim() : "";
   const finish = (result: AroModelProbeResult, errorName?: string): AroModelProbeResult => {
     logAroDiagnostic(
       dependencies.diagnostics,
       "selected_model_probe_result",
-      diagnosticResult(result, errorName),
+      diagnosticResult(result, runId, errorName),
     );
     return result;
   };
@@ -123,7 +155,7 @@ export async function probeAroSelectedModel(
     return finish({
       status: "no_model_configured",
       message:
-        "Aro has no configured model. Run Aro Evolution: Select Chat Model before probing.",
+        "No specific Copilot model is configured. Run Aro Evolution: Select Copilot Model and choose a specific model before probing.",
       modelId,
       modelVendor: ARO_MODEL_VENDOR,
     });
@@ -148,10 +180,14 @@ export async function probeAroSelectedModel(
       timeoutMs,
     );
   } catch (error) {
+    const status = error instanceof ProbeTimeoutError
+      ? "selection_timeout"
+      : "selection_failed";
     return finish({
-      status: "selection_failed",
-      message:
-        "Copilot model selection failed. Check Copilot sign-in and extension availability.",
+      status,
+      message: status === "selection_timeout"
+        ? `Copilot model selection did not complete within ${timeoutMs} ms.`
+        : "Copilot model selection failed. Check Copilot sign-in and extension availability.",
       modelId,
       modelVendor: ARO_MODEL_VENDOR,
     }, safeErrorName(error));
@@ -166,7 +202,7 @@ export async function probeAroSelectedModel(
       status: "model_not_available",
       message:
         `Configured Copilot model "${modelId}" was not returned by the exact selector. ` +
-        "Run Aro Evolution: Select Chat Model.",
+        "Run Aro Evolution: Select Copilot Model and choose a specific model.",
       modelId,
       modelVendor: ARO_MODEL_VENDOR,
       selectCount,
@@ -176,6 +212,12 @@ export async function probeAroSelectedModel(
   const cancellation = dependencies.createCancellationTokenSource();
   let iterator: AsyncIterator<unknown> | undefined;
   try {
+    logSelectedModelAccessState(
+      dependencies.diagnostics,
+      dependencies.canSendRequest,
+      model,
+      runId,
+    );
     const sendStartedAt = Date.now();
     let response: vscode.LanguageModelChatResponse;
     try {
@@ -218,6 +260,7 @@ export async function probeAroSelectedModel(
               dependencies.diagnostics,
               "selected_model_probe_late_rejection",
               {
+                runId,
                 phase: "first_text",
                 errorName: safeErrorName(error),
               },
@@ -290,5 +333,33 @@ export async function probeAroSelectedModel(
     cancellation.cancel();
     await closeIterator(iterator);
     cancellation.dispose();
+  }
+}
+
+function logSelectedModelAccessState(
+  diagnostics: AroDiagnostics | undefined,
+  canSendRequest: AroModelProbeDependencies["canSendRequest"],
+  model: vscode.LanguageModelChat,
+  runId: string,
+): void {
+  try {
+    let accessStatus: "allowed" | "denied" | "unknown" = "unknown";
+    let checkErrorName: string | undefined;
+    try {
+      const canSend = canSendRequest?.(model);
+      if (canSend === true) accessStatus = "allowed";
+      else if (canSend === false) accessStatus = "denied";
+    } catch (error) {
+      checkErrorName = safeErrorName(error);
+    }
+    logAroDiagnostic(diagnostics, "selected_model_probe_model_access_state", {
+      runId,
+      accessStatus,
+      modelVendor: model.vendor,
+      modelId: model.id,
+      ...(checkErrorName ? { checkErrorName } : {}),
+    });
+  } catch {
+    // The access check and its diagnostics must never alter the probe.
   }
 }

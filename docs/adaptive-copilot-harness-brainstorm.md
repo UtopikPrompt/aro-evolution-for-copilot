@@ -3,8 +3,8 @@
 **Standalone adaptive Copilot harness**
 
 **Document type:** Review-ready brainstorm and decision record
-**Status:** Central Hub MVP intent approved; no implementation or activation authority
-**Scope:** A standalone Aro Evolution Central Hub with native Copilot execution
+**Status:** The prior approved handoff-only Central Hub MVP direction is superseded on `hub-direct-lm-send`. This document grants no implementation or activation authority.
+**Scope:** The current Central Hub Send path and the broader standalone Aro Evolution product proposal
 
 ## Objective: product promise
 
@@ -39,11 +39,12 @@ without taking authority without evidence or approval.
 ## Single release tool concept
 
 Aro Evolution is the adaptive orchestration/control plane for a standalone,
-clean-slate product. Native Copilot/chat is the execution host and, only after
-Aro Evolution cannot provide safe routing or capability coverage, the
-last-resort fallback. The VS Code Agent Sessions window is the primary execution
-and observation environment for locally available work. It is not presently
-established as a public cross-session-control API.
+clean-slate product. In the broader product proposal, native Copilot Chat is an
+execution host for separately initiated work and a last-resort fallback when
+Aro Evolution cannot provide safe routing or capability coverage. The VS Code
+Agent Sessions window is an execution and observation surface for local native
+sessions, not a public cross-session-control API. Neither is part of the
+[current Central Hub Send path](#current-central-hub-send-architecture).
 
 The MVP is the complete first production release, not a lite baseline or staged
 read-only shell. It includes one durable harness policy/store, workspace
@@ -67,13 +68,44 @@ This distinction is mandatory in chat, plans, canvas views, proposals, and
 route records. A proposed design must not be presented as a verified platform
 capability, and an unknown must not be promoted by a successful UI display.
 
-## Approved Central Hub MVP intent
+## Current Central Hub Send architecture
 
-This section records the approved architecture intent for the Central Hub MVP.
-Where an execution statement elsewhere in this brainstorm conflicts with the
-boundary below, this section governs the first implementation; the remaining
-material is broader product brainstorming, not a claim that the execution path
-has been implemented or runtime-verified.
+On `hub-direct-lm-send`, Send is an explicit user action in the
+[Hub webview](../src/webview.ts). The extension's Aro-owned
+[`HubDirectLmRunner`](../src/hubDirectLmRunner.ts) calls the VS Code Language
+Model API directly and streams response text back into the live Hub. Send does
+not open, seed, or attach to a visible native Copilot Chat session.
+
+- **Explicit model:** **Aro Evolution: Select Copilot Model** saves a specific
+  `aroEvolution.modelId` for the workspace. The runner requires exactly one
+  available match for that ID from vendor `copilot`. If it cannot resolve that
+  model, it sends nothing; there is no model or native Chat fallback.
+- **One run lock:** The runner holds a single active Hub run slot and rejects
+  overlapping Sends. Stop (also requested when the Hub panel is disposed)
+  marks the run `cancelled` locally and releases the slot without waiting.
+  Cancellation is cooperative: provider or tool work may continue, but late
+  results are ignored.
+- **Strict tool allowlist:** The only allowed tool is the read-only
+  `aro_g1_probe`. The runner accepts at most one call per model response,
+  with an empty input object, and stops on unsupported calls. Each run is
+  limited to three tool invocations and at most four model requests.
+- **Status-only history:** [Workspace state](../src/state.ts) keeps up to 20
+  outcomes: run ID, status, timestamps, selected model vendor and ID, tool-call
+  count, and an error code if applicable. It does not store prompt, response,
+  or tool content. The runner records `running` before sending; on activation,
+  any still-recorded `running` outcome becomes `unknown`. Interrupted runs
+  are not resumed or replayed.
+
+[`aro-evo`](../agents/aro.agent.md) remains a standalone native chat agent.
+Hub Send does not invoke it, depend on one of its sessions, or receive a
+callback from it. This section describes the branch source, not a live runtime
+verification or acceptance of the broader production proposal.
+
+## Approved Central Hub MVP intent (superseded)
+
+The handoff-only direction below was approved at the time. It is retained for
+its historical reasoning, not as the current execution contract. The
+[direct LM runner](#current-central-hub-send-architecture) supersedes it.
 
 ### Responsibility boundary
 
@@ -147,11 +179,11 @@ The MVP must not assume:
 - guaranteed callbacks, completion events, or acknowledgement beyond the
   behavior established by a public contract and runtime spike.
 
-> **Runtime validation still required:** The exact VS Code handoff command and
+> **Historical validation requirements:** The exact VS Code handoff command and
 > its arguments, ordinary-chat seeding behavior, target mode/participant
 > selection, observable errors, and callback/completion semantics are not
-> verified by this document. Validate each against the supported installed VS
-> Code engine and public API before implementation claims are made.
+> verified by this document. The handoff proposal required validating each
+> against the supported VS Code engine and public API.
 
 ## Non-goals
 
@@ -210,13 +242,14 @@ The MVP must not assume:
 
 ## Repository evidence
 
-The following behavior is established by repository evidence for Aro Evolution.
-It is not evidence that the proposed harness has been implemented or approved:
+Source inspection establishes the
+[current Central Hub Send path](#current-central-hub-send-architecture), not
+live runtime behavior or implementation or approval of the broader harness:
 
 - Aro Evolution repository configuration or proposal artifacts do not by
   themselves establish implementation or activation.
-- No implementation, activation, mutation, dispatch, network, MCP, package,
-  session-control, or model-identity behavior has been verified.
+- The Hub source does not verify live activation, provider-side model identity,
+  or the proposed mutation, MCP, packaging, and session-control capabilities.
 - Human approval is external. Aro Evolution may record an exact externally granted
   human decision, but may not grant or infer approval.
 - VS Code-runtime capabilities remain unverified until public API and runtime
@@ -257,6 +290,9 @@ unverified success.
 
 ## Execution architecture
 
+The roles below describe the broader production proposal, not the
+[current Central Hub Send path](#current-central-hub-send-architecture).
+
 **Aro Evolution — adaptive control plane**
 
 - Owns product identity, scope, durable state, policy, discovery, route
@@ -271,10 +307,10 @@ unverified success.
   operations after identity, scope, approval, and platform capability are
   validated.
 
-**Native Copilot/chat — execution host and fallback**
+**Native Copilot Chat — proposed execution host and fallback**
 
-- Native Copilot/chat remains the normal implementation and response host
-  available to VS Code.
+- Native Copilot Chat may host separately initiated work in VS Code; it does
+  not execute Hub Send.
 - It is the last-resort fallback when Aro Evolution lacks safe routing or
   capability coverage, or when a verified contract is unavailable.
 - Host routing or provider fallback does not prove an exact response model or
@@ -724,10 +760,11 @@ Model routing should use a bounded policy, for example:
 - risk tier; and
 - provider/model availability declared by the platform.
 
-Current repository evidence does not establish model-strength telemetry or model
-resolution APIs. The production release must therefore use explicit policy and manually supplied
-or verifiable evidence. It must not infer that a model is better merely because
-one outcome was observed.
+Hub Send resolves the explicitly selected Copilot model through the public LM
+API. This establishes which model handle is used for the request, not
+model-strength telemetry or provider-internal response identity. The proposed
+production release must use explicit policy and manually supplied or verifiable
+evidence, and must not infer that a model is better from one observed outcome.
 
 Routing must preserve Aro Evolution's own deterministic policy first. Native
 Copilot or an optional existing route is allowed only as a last resort when
@@ -1025,7 +1062,7 @@ old generic assumptions. Labels mean:
 | Capability | Status | Minimum practical boundary from official docs | Harness disposition |
 |---|---|---|---|
 | Chat agents and chat participants (`contributes.chatAgents`, `chat.createChatParticipant`) | **VERIFIED** | Chat participants are approximately VS Code 1.95-era public API; use the installed VS Code engine and API type declarations as the exact gate | Participant discovery/integration may be designed behind an adapter |
-| `vscode.lm` inventory and chat model selection (`lm.selectChatModels`), tool registration and invocation | **VERIFIED** | Public AI/LM APIs are in the VS Code 1.x public API; verify the installed engine because individual symbols have different stabilization levels | Model/tool inventory is allowed; exact routed response model remains unresolved |
+| `vscode.lm` inventory, model selection (`lm.selectChatModels`), direct requests (`LanguageModelChat.sendRequest`), tool registration and invocation | **VERIFIED** | Public AI/LM APIs are in the VS Code 1.x public API; verify the installed engine because individual symbols have different stabilization levels | Hub Send directly requests one explicitly selected Copilot model; exact response identity after host routing or provider fallback remains a separate question |
 | Public skill provider (`chat.registerSkillProvider`) | **VERIFIED** | Agent Skills become public around VS Code 1.108/1.109 | Provider registration may be used only according to the installed API |
 | Custom agent files and workspace/user/organization/remote scope concepts | **LIKELY PUBLIC but not sufficient** | Custom-agent-file and scope support follows the Agent Skills/custom-agent era around VS Code 1.108/1.109; do not infer lifecycle authority | Repository/workspace inventory may discover declared files; mutation support is included only with a verified production lifecycle |
 | Agent Plugins static contributions/package formats and plugin UI/deep links | **VERIFIED** | Agent Plugins are approximately VS Code 1.110-era | Static inventory and UI/deep-link handoff may exist, but no lifecycle API is included unless fully verified and integrated |
@@ -1088,9 +1125,9 @@ not inherited by this standalone Aro Evolution design.
 
 ## Explicit next-step recommendations
 
-1. Keep this document proposed and do not claim source, implementation, or
-   activation exists; do not modify source, manifest, or contracts during
-   document review.
+1. Distinguish the source-backed Hub Send path from the broader production
+   proposal; do not infer activation or runtime verification and do not modify
+   source, manifest, or contracts during document review.
 2. Review and approve a separate harness authority model; do not infer authority
    from this brainstorm.
 3. Use the verified limitation matrix and runtime spikes to commission capability

@@ -5,6 +5,7 @@ workflow_version: professional-report-v1
 title: Native LM-tool reply POC, plan r5
 supersedes: r4 (r4 text is not carried forward; see section 2)
 date: 2026-12-24
+lifecycle_status: superseded (historical only)
 plan_status: COMPLETE for the requested sections
 specification_completeness: PARTIAL (open items O-1 to O-9 in section 17 are not defined in r5 and are not filled in here)
 approval_status: pending (no approval granted; decision authority TBD)
@@ -26,7 +27,9 @@ blockers:
 
 # Native LM-tool reply POC, plan r5
 
-Status: plan text complete, Preflight pending, approval pending, every runtime outcome UNKNOWN.
+> **Superseded — historical evidence only.** The r5 plan, reviews, and gates
+> below describe the prior reply POC, not current Hub behavior or pending work.
+> See the [supersession closeout](#207-supersession-closeout-2026-12-25).
 
 ## Contents
 
@@ -778,3 +781,13 @@ This subsection only records operator-supplied evidence. It does not change earl
 4. **Ledger and Confirm:** unchanged. No file change was found in that run.
 5. **Still missing:** negative cases (section 15.3), worktree closeout (section 12) and the exact build hash.
 6. **Preflight:** a NEEDS_REVISION or NEEDS_INPUT Preflight outcome is a plan or approval status. It is not a runtime failure.
+
+### 20.7 Supersession closeout, 2026-12-25
+
+On `hub-direct-lm-send`, `aro_reply_poc`, the reply callback credentials,
+the `@aro` participant and its mirror, and the native Chat handoff path were
+removed. Hub output now streams through the
+[direct VS Code Language Model runner](adaptive-copilot-harness-brainstorm.md#current-central-hub-send-architecture)
+into the Hub webview. `aro-evo` remains a standalone native chat agent without
+a Hub callback. This source-based closeout does not change the historical
+runtime results or gates above.

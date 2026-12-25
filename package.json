@@ -42,15 +42,6 @@
         }
       ]
     },
-    "chatParticipants": [
-      {
-        "id": "aro-evolution.aro",
-        "name": "aro",
-        "fullName": "Aro",
-        "description": "Routes Aro missions through the local Central Hub participant.",
-        "isSticky": false
-      }
-    ],
     "languageModelTools": [
       {
         "name": "aro_g1_probe",
@@ -66,36 +57,6 @@
         "tags": [
           "readonly"
         ]
-      },
-      {
-        "name": "aro_reply_poc",
-        "toolReferenceName": "aroReplyPoc",
-        "displayName": "ARO Reply POC",
-        "modelDescription": "Delivers one authenticated plain-text reply to the live Aro Evolution Hub. The text is limited to 1500 UTF-16 code units.",
-        "canBeReferencedInPrompt": true,
-        "inputSchema": {
-          "type": "object",
-          "properties": {
-            "requestId": {
-              "type": "string",
-              "pattern": "^native-[0-9a-f-]{36}$"
-            },
-            "replyToken": {
-              "type": "string",
-              "pattern": "^[0-9a-f]{32}$"
-            },
-            "text": {
-              "type": "string",
-              "minLength": 1
-            }
-          },
-          "required": [
-            "requestId",
-            "replyToken",
-            "text"
-          ],
-          "additionalProperties": false
-        }
       }
     ],
     "chatAgents": [
@@ -106,21 +67,11 @@
     "configuration": {
       "title": "Aro Evolution",
       "properties": {
-        "aroEvolution.executionMode": {
-          "type": "string",
-          "enum": [
-            "native",
-            "participantLm"
-          ],
-          "default": "native",
-          "scope": "window",
-          "description": "Native uses the Copilot Agent Host custom agent. participantLm uses the legacy @aro language-model participant."
-        },
         "aroEvolution.modelId": {
           "type": "string",
           "default": "",
           "scope": "window",
-          "description": "Copilot chat model ID used by @aro. Leave empty to use the model selected in Copilot Chat."
+          "description": "Exact ID of the Copilot model used by the Central Hub and the model probe. Choose a model in the Central Hub; while no exact model is selected, the Hub sends nothing."
         }
       }
     },
@@ -152,12 +103,12 @@
       },
       {
         "command": "aroEvolution.selectChatModel",
-        "title": "Aro Evolution: Select Chat Model",
+        "title": "Aro Evolution: Select Copilot Model",
         "category": "Aro Evolution"
       },
       {
         "command": "aroEvolution.probeSelectedModel",
-        "title": "Aro Evolution: Probe Selected Model",
+        "title": "Aro Evolution: Probe Selected Copilot Model",
         "category": "Aro Evolution"
       }
     ],
