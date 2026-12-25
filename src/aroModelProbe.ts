@@ -9,6 +9,7 @@ import {
 
 export const ARO_MODEL_PROBE_COMMAND = "aroEvolution.probeSelectedModel";
 export const ARO_MODEL_PROBE_TIMEOUT_MS = 15_000;
+export const ARO_MODEL_PROBE_FIRST_PART_TIMEOUT_MS = 60_000;
 
 export type AroModelProbeStatus =
   | "first_chunk"
@@ -116,6 +117,7 @@ function diagnosticResult(
   const details: Record<string, string | number | boolean> = {
     runId,
     status: result.status,
+    responseView: "stream",
     modelId: result.modelId,
     modelVendor: result.modelVendor,
   };
@@ -246,13 +248,14 @@ export async function probeAroSelectedModel(
     }
     const sendRequestMs = Date.now() - sendStartedAt;
 
-    const firstChunkStartedAt = Date.now();
-    const firstTextDeadline = firstChunkStartedAt + timeoutMs;
+    const firstPartStartedAt = Date.now();
+    const firstPartDeadline =
+      firstPartStartedAt + ARO_MODEL_PROBE_FIRST_PART_TIMEOUT_MS;
     let rawPartCount = 0;
     try {
       iterator = response.stream[Symbol.asyncIterator]();
       while (true) {
-        if (Date.now() >= firstTextDeadline) throw new ProbeTimeoutError();
+        if (Date.now() >= firstPartDeadline) throw new ProbeTimeoutError();
         let timedOut = false;
         const nextOperation = iterator.next().catch((error) => {
           if (timedOut) {
@@ -261,7 +264,8 @@ export async function probeAroSelectedModel(
               "selected_model_probe_late_rejection",
               {
                 runId,
-                phase: "first_text",
+                phase: "first_part",
+                responseView: "stream",
                 errorName: safeErrorName(error),
               },
             );
@@ -272,20 +276,20 @@ export async function probeAroSelectedModel(
         try {
           next = await bounded(
             nextOperation,
-            firstTextDeadline - Date.now(),
+            firstPartDeadline - Date.now(),
           );
         } catch (error) {
           if (error instanceof ProbeTimeoutError) timedOut = true;
           throw error;
         }
-        const firstChunkPresenceMs = Date.now() - firstChunkStartedAt;
+        const firstChunkPresenceMs = Date.now() - firstPartStartedAt;
         if (next.done) {
           const status = rawPartCount > 0 ? "stream_non_text_only" : "stream_ended";
           return finish({
             status,
             message: rawPartCount > 0
-              ? "Copilot returned only non-text response parts."
-              : "Copilot returned a response stream that ended without any parts.",
+              ? "Copilot response stream returned non-text parts without any text part."
+              : "Copilot response stream ended without any parts.",
             modelId,
             modelVendor: ARO_MODEL_VENDOR,
             selectCount,
@@ -296,11 +300,24 @@ export async function probeAroSelectedModel(
         }
         rawPartCount += 1;
         const firstPart = next.value;
+        if (rawPartCount === 1) {
+          logAroDiagnostic(
+            dependencies.diagnostics,
+            "selected_model_probe_first_part",
+            {
+              runId,
+              responseView: "stream",
+              partCategory: probeStreamPartCategory(firstPart),
+              ordinal: rawPartCount,
+              elapsedMs: firstChunkPresenceMs,
+            },
+          );
+        }
         if (!(firstPart instanceof vscode.LanguageModelTextPart)) continue;
         return finish({
           status: "first_chunk",
           message:
-            `Copilot model "${modelId}" returned a first text chunk in ` +
+            `Copilot model "${modelId}" returned a first text part in ` +
             `${firstChunkPresenceMs} ms after sendRequest resolved.`,
           modelId,
           modelVendor: model.vendor,
@@ -319,13 +336,15 @@ export async function probeAroSelectedModel(
       return finish({
         status,
         message: status === "first_chunk_timeout"
-          ? `Copilot response stream did not return a first text chunk within ${timeoutMs} ms.`
-          : "Copilot response stream failed before a first text chunk was available.",
+          ? "Copilot response stream did not return a first text part within " +
+            `${ARO_MODEL_PROBE_FIRST_PART_TIMEOUT_MS} ms.`
+          : "Copilot response stream failed while observing mixed response parts " +
+            "before a first text part was available.",
         modelId,
         modelVendor: ARO_MODEL_VENDOR,
         selectCount,
         sendRequestMs,
-        firstChunkPresenceMs: Date.now() - firstChunkStartedAt,
+        firstChunkPresenceMs: Date.now() - firstPartStartedAt,
         rawPartCount,
       }, safeErrorName(error));
     }
@@ -334,6 +353,14 @@ export async function probeAroSelectedModel(
     await closeIterator(iterator);
     cancellation.dispose();
   }
+}
+
+type ProbeStreamPartCategory = "text" | "tool_call" | "other";
+
+function probeStreamPartCategory(part: unknown): ProbeStreamPartCategory {
+  if (part instanceof vscode.LanguageModelTextPart) return "text";
+  if (part instanceof vscode.LanguageModelToolCallPart) return "tool_call";
+  return "other";
 }
 
 function logSelectedModelAccessState(
