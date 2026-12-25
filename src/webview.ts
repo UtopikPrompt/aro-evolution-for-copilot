@@ -10,14 +10,6 @@ import {
 } from "./chatHandoff";
 import { AroRequestBridge } from "./aroMirrorBridge";
 import { AroDiagnostics, logAroDiagnostic } from "./aroDiagnostics";
-import {
-  AroChatModelHubDependencies,
-  ARO_MODEL_CONFIGURATION_SECTION,
-  ARO_MODEL_ID_CONFIGURATION_KEY,
-  getAroChatModelState,
-  persistAroChatModelSelection,
-} from "./aroModelSelection";
-import { ARO_MODEL_PROBE_COMMAND } from "./aroModelProbe";
 import { DurableState, ReplyInbox } from "./state";
 import { ARO_REPLY_MAX_CHARS } from "./types";
 
@@ -80,24 +72,30 @@ export function renderAroEvolutionHtml(): string {
     }
     .handoff-actions button { min-width: 0; padding: 5px 10px; font-size: 12px; }
     .composer-region {
-      padding: 12px max(18px, calc((100% - 820px) / 2)) 18px;
+      padding: 10px max(18px, calc((100% - 820px) / 2)) 16px;
       border-top: 1px solid var(--vscode-panel-border);
       background: var(--vscode-editor-background);
+      cursor: text;
     }
     .composer {
       display: grid;
-      gap: 6px;
-      padding: 8px;
-      border: 1px solid var(--vscode-input-border, transparent);
-      border-radius: 8px;
-      background: var(--vscode-input-background);
-      box-shadow: 0 2px 10px color-mix(in srgb, var(--vscode-widget-shadow) 35%, transparent);
+      gap: 4px;
+      padding: 11px 11px 9px 13px;
+      border: 1px solid color-mix(
+        in srgb,
+        var(--vscode-input-border, var(--vscode-panel-border)) 72%,
+        transparent
+      );
+      border-radius: 18px;
+      background: color-mix(in srgb, var(--vscode-input-background) 90%, #111111);
+      box-shadow: 0 3px 14px color-mix(in srgb, var(--vscode-widget-shadow) 32%, transparent);
     }
     textarea {
       width: 100%;
       min-width: 0;
-      min-height: 44px;
+      min-height: 42px;
       max-height: 180px;
+      padding: 3px 4px 0;
       resize: none;
       overflow-y: auto;
       border: 0;
@@ -120,107 +118,55 @@ export function renderAroEvolutionHtml(): string {
     }
     button:hover:not(:disabled) { background: var(--vscode-button-hoverBackground); }
     button:disabled { cursor: not-allowed; opacity: .55; }
-    textarea:focus-visible, button:focus-visible {
+    button:focus-visible {
       outline: 2px solid var(--vscode-focusBorder);
       outline-offset: 2px;
     }
     .composer-toolbar {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      min-width: 0;
-    }
-    .composer-tools {
-      display: flex;
-      align-items: center;
-      min-width: 0;
+      align-items: flex-end;
+      justify-content: flex-end;
       gap: 8px;
-    }
-    .model-picker {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
       min-width: 0;
-      max-width: min(360px, 100%);
-      height: 30px;
-      padding-left: 7px;
-      color: var(--vscode-foreground);
-      border: 1px solid var(--vscode-input-border, transparent);
-      border-radius: 4px;
-      background: var(--vscode-input-background);
     }
-    .model-picker:focus-within {
-      outline: 2px solid var(--vscode-focusBorder);
-      outline-offset: 1px;
-    }
-    .model-picker-icon, .model-picker-chevron {
-      flex: 0 0 auto;
-      width: 14px;
-      height: 14px;
-      color: var(--vscode-descriptionForeground);
-      pointer-events: none;
-    }
-    .model-picker select {
-      width: 100%;
-      min-width: 0;
-      max-width: 300px;
-      height: 28px;
-      padding: 0 22px 0 6px;
-      overflow: hidden;
-      border: 0;
-      outline: 0;
-      color: inherit;
-      background: transparent;
-      font: 12px/1.2 var(--vscode-font-family);
-      text-overflow: ellipsis;
-      appearance: none;
-      cursor: pointer;
-    }
-    .model-picker select:disabled {
-      cursor: wait;
-      opacity: .72;
-    }
-    .model-picker-chevron {
-      position: absolute;
-      right: 6px;
-      width: 12px;
-      height: 12px;
-    }
-    .model-status {
-      margin: 0;
-      color: var(--vscode-descriptionForeground);
-      font-size: 11px;
-    }
-    .model-status:empty { display: none; }
-    .model-status[data-error="true"] { color: var(--vscode-errorForeground); }
-    .probe-status[data-pass="true"] { color: var(--vscode-testing-iconPassed, var(--vscode-foreground)); }
-    .model-row {
+    .composer-actions {
       display: flex;
       align-items: center;
-      flex-wrap: wrap;
-      gap: 6px;
-      min-width: 0;
-    }
-    .probe-button {
-      min-width: 0;
-      height: 30px;
-      padding: 5px 10px;
-      color: var(--vscode-button-secondaryForeground);
-      background: var(--vscode-button-secondaryBackground);
-      font-size: 12px;
-    }
-    .probe-button:hover:not(:disabled) {
-      background: var(--vscode-button-secondaryHoverBackground);
-    }
-    .model-control {
-      display: grid;
+      flex: 0 0 auto;
       gap: 4px;
-      min-width: 0;
+      margin-left: auto;
+    }
+    .composer-action {
+      display: inline-grid;
+      place-items: center;
+      width: 32px;
+      min-width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: 10px;
+      color: var(--vscode-descriptionForeground);
+      background: transparent;
+    }
+    .composer-action:hover:not(:disabled) {
+      color: var(--vscode-foreground);
+      background: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+    }
+    .composer-action svg {
+      width: 17px;
+      height: 17px;
+    }
+    .send-action {
+      color: var(--vscode-button-foreground);
+      background: var(--vscode-button-background);
+    }
+    .send-action:hover:not(:disabled) {
+      background: var(--vscode-button-hoverBackground);
     }
     @media (max-width: 520px) {
       .conversation, .composer-region { padding-left: 12px; padding-right: 12px; }
-      .composer { gap: 6px; }
+      .composer { gap: 4px; padding-left: 11px; }
+      .composer-toolbar { align-items: flex-end; }
     }
     @media (prefers-reduced-motion: reduce) {
       .conversation { scroll-behavior: auto; }
@@ -237,28 +183,13 @@ export function renderAroEvolutionHtml(): string {
         <label for="chat-input" hidden>Message</label>
         <textarea id="chat-input" rows="1" aria-label="Message" placeholder="Message Aro Evolution" spellcheck="true"></textarea>
         <div class="composer-toolbar">
-          <div class="composer-tools">
-            <div class="model-control">
-              <div class="model-row">
-                <label class="model-picker" for="model-select">
-                  <svg class="model-picker-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                    <path d="M8 1.5 14 5v6l-6 3.5L2 11V5l6-3.5Z" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                    <path d="m2.4 5.2 5.6 3 5.6-3M8 8.2v6" fill="none" stroke="currentColor" stroke-width="1.2"/>
-                  </svg>
-                  <select id="model-select" aria-label="Chat model" aria-describedby="model-status" disabled>
-                    <option>Loading models…</option>
-                  </select>
-                  <svg class="model-picker-chevron" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-                    <path d="m3 4.5 3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                </label>
-                <button class="probe-button" id="probe-button" type="button" aria-describedby="probe-status" aria-busy="false">Probe</button>
-              </div>
-              <p class="model-status" id="model-status" role="status" aria-live="polite"></p>
-              <p class="model-status probe-status" id="probe-status" role="status" aria-live="polite" aria-atomic="true"></p>
-            </div>
+          <div class="composer-actions" aria-label="Composer actions">
+            <button class="composer-action send-action" id="send-button" type="submit" aria-label="Send message" title="Send message" disabled>
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path d="m3 8 10-5-3.8 10-1.7-3.9L3 8Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
           </div>
-          <button id="send-button" type="submit" disabled>Send</button>
         </div>
       </form>
     </section>
@@ -267,14 +198,10 @@ export function renderAroEvolutionHtml(): string {
     const form = document.getElementById('chat-composer');
     const input = document.getElementById('chat-input');
     const sendButton = document.getElementById('send-button');
+    const composerRegion = document.querySelector('.composer-region');
     const conversation = document.getElementById('conversation');
-    const modelSelect = document.getElementById('model-select');
-    const modelStatus = document.getElementById('model-status');
-    const probeButton = document.getElementById('probe-button');
-    const probeStatus = document.getElementById('probe-status');
     const vscode = acquireVsCodeApi();
     let sending = false;
-    let probing = false;
     const requests = new Map();
     const handoffDecisions = new Map();
     const handoffReplies = new Set();
@@ -337,76 +264,9 @@ export function renderAroEvolutionHtml(): string {
       input.focus();
     }
 
-    function appendModelOption(value, label, selected) {
-      const option = document.createElement('option');
-      option.value = value;
-      option.textContent = label;
-      option.selected = selected;
-      modelSelect.appendChild(option);
-    }
-
-    function renderModelState(state) {
-      if (!state || !Array.isArray(state.models) || typeof state.configuredModelId !== 'string') {
-        modelSelect.replaceChildren();
-        appendModelOption('', 'Models unavailable', true);
-        modelSelect.disabled = true;
-        modelStatus.textContent = 'The model list could not be read.';
-        modelStatus.dataset.error = 'true';
-        return;
-      }
-
-      const configuredId = state.configuredModelId;
-      const models = state.models.filter((model) =>
-        model && typeof model.id === 'string' && model.id.length > 0
-        && typeof model.name === 'string' && model.name.length > 0
-      );
-      modelSelect.replaceChildren();
-      appendModelOption('', 'Chat-selected model', configuredId === '');
-      for (const model of models) {
-        appendModelOption(model.id, model.name, configuredId === model.id);
-      }
-      if (configuredId && !models.some((model) => model.id === configuredId)) {
-        const unavailable = document.createElement('option');
-        unavailable.value = configuredId;
-        unavailable.textContent = 'Configured model unavailable';
-        unavailable.selected = true;
-        unavailable.disabled = true;
-        modelSelect.appendChild(unavailable);
-      }
-      modelSelect.disabled = models.length === 0 && Boolean(state.error);
-      modelStatus.textContent = state.error
-        ? state.error
-        : models.length === 0
-          ? 'No Copilot Chat models are currently available.'
-          : configuredId && !models.some((model) => model.id === configuredId)
-            ? 'The configured model is unavailable. Select an available model.'
-            : '';
-      modelStatus.dataset.error = state.error || (configuredId && !models.some((model) => model.id === configuredId))
-        ? 'true'
-        : 'false';
-    }
-
     window.addEventListener('message', (event) => {
       const message = event.data;
       if (!message || typeof message !== 'object') return;
-      if (message.type === 'modelState') {
-        renderModelState(message.state);
-        return;
-      }
-      if (message.type === 'modelProbeResult') {
-        probing = false;
-        probeButton.disabled = false;
-        probeButton.setAttribute('aria-busy', 'false');
-        probeButton.textContent = 'Probe';
-        const passed = message.ok === true;
-        const detail = typeof message.message === 'string'
-          ? message.message
-          : 'The probe returned an invalid result.';
-        probeStatus.textContent = (passed ? 'Probe passed. ' : 'Probe failed. ') + detail;
-        probeStatus.dataset.error = passed ? 'false' : 'true';
-        probeStatus.dataset.pass = passed ? 'true' : 'false';
-        return;
-      }
       if (message.type === 'handoffReply') {
         if (
           typeof message.requestId !== 'string'
@@ -506,6 +366,14 @@ export function renderAroEvolutionHtml(): string {
       }
     });
 
+    if (composerRegion) {
+      composerRegion.addEventListener('click', (event) => {
+        if (!(event.target instanceof Node)) return;
+        if (sendButton && sendButton.contains(event.target)) return;
+        input.focus();
+      });
+    }
+
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       submitMessage();
@@ -518,25 +386,7 @@ export function renderAroEvolutionHtml(): string {
         submitMessage();
       }
     });
-    modelSelect.addEventListener('change', () => {
-      modelSelect.disabled = true;
-      modelStatus.textContent = 'Saving model…';
-      modelStatus.dataset.error = 'false';
-      vscode.postMessage({ type: 'selectChatModel', modelId: modelSelect.value });
-    });
-    probeButton.addEventListener('click', () => {
-      if (probing) return;
-      probing = true;
-      probeButton.disabled = true;
-      probeButton.setAttribute('aria-busy', 'true');
-      probeButton.textContent = 'Probing…';
-      probeStatus.textContent = 'Probing selected model…';
-      probeStatus.dataset.error = 'false';
-      probeStatus.dataset.pass = 'false';
-      vscode.postMessage({ type: 'probeSelectedModel' });
-    });
     resizeInput();
-    vscode.postMessage({ type: 'requestModelState' });
   </script>
 </body>
 </html>`;
@@ -554,7 +404,6 @@ export class AroEvolutionPanel {
     private readonly state: DurableState,
     private readonly diagnostics?: AroDiagnostics,
   ) {
-    const modelDependencies = createAroChatModelHubDependencies();
     const replyConnection = this.replyInbox.connect(
       (message) => this.panel.webview.postMessage(message),
     );
@@ -568,7 +417,6 @@ export class AroEvolutionPanel {
         replyInbox: this.replyInbox,
         state: this.state,
         diagnostics: this.diagnostics,
-        modelSelection: modelDependencies,
         getExecutionMode: () =>
           getAroExecutionMode((key) =>
             vscode.workspace.getConfiguration(ARO_EXECUTION_MODE_CONFIGURATION_SECTION)
@@ -640,7 +488,6 @@ export interface AroEvolutionHubMessageDependencies {
   replyInbox: ReplyInbox;
   state: DurableState;
   diagnostics?: AroDiagnostics;
-  modelSelection?: AroChatModelHubDependencies;
   getExecutionMode: () => AroExecutionMode;
 }
 
@@ -648,28 +495,6 @@ export async function handleAroEvolutionHubMessage(
   message: unknown,
   dependencies: AroEvolutionHubMessageDependencies,
 ): Promise<void> {
-  if (isRequestModelStateMessage(message)) {
-    if (dependencies.modelSelection) {
-      await postModelState(dependencies, await getAroChatModelState(dependencies.modelSelection));
-    }
-    return;
-  }
-  if (isSelectChatModelMessage(message)) {
-    if (dependencies.modelSelection) {
-      await postModelState(
-        dependencies,
-        await persistAroChatModelSelection(
-          message.modelId,
-          dependencies.modelSelection,
-        ),
-      );
-    }
-    return;
-  }
-  if (isProbeSelectedModelMessage(message)) {
-    await postModelProbeResult(dependencies);
-    return;
-  }
   if (isConfirmHandoffMessage(message)) {
     if (await dependencies.state.confirmHandoff(message.requestId)) {
       await postHandoffDecisionRecorded(dependencies, message.requestId, "Confirm");
@@ -754,17 +579,6 @@ export async function handleAroEvolutionHubMessage(
   }
 }
 
-async function postModelState(
-  dependencies: AroEvolutionHubMessageDependencies,
-  state: Awaited<ReturnType<typeof getAroChatModelState>>,
-): Promise<void> {
-  try {
-    await dependencies.postMessage({ type: "modelState", state });
-  } catch {
-    // A model-state notification is non-fatal when the Hub has been disposed.
-  }
-}
-
 async function postHandoffDecisionRecorded(
   dependencies: AroEvolutionHubMessageDependencies,
   requestId: string,
@@ -781,57 +595,6 @@ async function postHandoffDecisionRecorded(
   }
 }
 
-async function postModelProbeResult(
-  dependencies: AroEvolutionHubMessageDependencies,
-): Promise<void> {
-  let result: unknown;
-  try {
-    result = await dependencies.executeCommand(ARO_MODEL_PROBE_COMMAND);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    try {
-      await dependencies.postMessage({
-        type: "modelProbeResult",
-        ok: false,
-        message: `The probe command could not run. ${detail}`,
-      });
-    } catch {
-      // A probe result is non-fatal when the Hub has been disposed.
-    }
-    return;
-  }
-
-  const candidate = typeof result === "object" && result !== null
-    ? result as Record<string, unknown>
-    : undefined;
-  const ok = candidate?.status === "first_chunk";
-  const message = typeof candidate?.message === "string" && candidate.message.trim()
-    ? candidate.message
-    : "The probe command returned no usable result.";
-  try {
-    await dependencies.postMessage({ type: "modelProbeResult", ok, message });
-  } catch {
-    // A probe result is non-fatal when the Hub has been disposed.
-  }
-}
-
-function createAroChatModelHubDependencies(): AroChatModelHubDependencies {
-  const configuration = () =>
-    vscode.workspace.getConfiguration(ARO_MODEL_CONFIGURATION_SECTION);
-  return {
-    selectChatModels: typeof vscode.lm?.selectChatModels === "function"
-      ? (selector) => vscode.lm.selectChatModels(selector)
-      : undefined,
-    getConfiguredModelId: () =>
-      configuration().get<string>(ARO_MODEL_ID_CONFIGURATION_KEY, ""),
-    saveModelId: (modelId) => configuration().update(
-      ARO_MODEL_ID_CONFIGURATION_KEY,
-      modelId,
-      vscode.ConfigurationTarget.Workspace,
-    ),
-  };
-}
-
 function isHandoffMissionMessage(
   value: unknown,
 ): value is { type: "handoffMission"; mission: string } {
@@ -839,31 +602,6 @@ function isHandoffMissionMessage(
   const candidate = value as Record<string, unknown>;
   return candidate.type === "handoffMission"
     && typeof candidate.mission === "string";
-}
-
-function isRequestModelStateMessage(
-  value: unknown,
-): value is { type: "requestModelState" } {
-  return typeof value === "object"
-    && value !== null
-    && (value as Record<string, unknown>).type === "requestModelState";
-}
-
-function isSelectChatModelMessage(
-  value: unknown,
-): value is { type: "selectChatModel"; modelId: string } {
-  if (typeof value !== "object" || value === null) return false;
-  const candidate = value as Record<string, unknown>;
-  return candidate.type === "selectChatModel"
-    && typeof candidate.modelId === "string";
-}
-
-function isProbeSelectedModelMessage(
-  value: unknown,
-): value is { type: "probeSelectedModel" } {
-  return typeof value === "object"
-    && value !== null
-    && (value as Record<string, unknown>).type === "probeSelectedModel";
 }
 
 function isConfirmHandoffMessage(

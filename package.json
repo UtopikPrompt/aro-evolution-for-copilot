@@ -2,6 +2,7 @@
   "name": "aro-evolution",
   "displayName": "Aro Evolution",
   "description": "A standalone, workspace-aware, approval-gated VS Code extension.",
+  "icon": "resources/aro-evolution.png",
   "version": "0.1.0",
   "publisher": "aro-evolution",
   "private": true,
@@ -29,7 +30,7 @@
         {
           "id": "aroEvolution",
           "title": "Aro Evolution",
-          "icon": "resources/aro-evolution.svg"
+          "icon": "resources/aro-evolution-activitybar.png"
         }
       ]
     },
